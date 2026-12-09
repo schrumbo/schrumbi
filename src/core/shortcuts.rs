@@ -1090,7 +1090,7 @@ mod tests {
         assert_eq!(ShortcutAction::NewFile.refused_for(&bold), Some(trf("Im Editor schon für %@", &[&ShortcutAction::Bold.label()])));
         assert!(ShortcutAction::Italic.refused_for(&bold).is_none(), "two editor keys are a plain conflict");
         let copy_line_up = ShortcutAction::CopyLineUp.default_shortcut().unwrap();
-        assert!(ShortcutAction::MovePagesUp.refused_for(&copy_line_up).is_none(), "the PDF view never shares the keyboard with the editor");
+        assert!(ShortcutAction::MovePagesUp.taken_in_editor(&copy_line_up).is_none(), "the PDF view never shares the keyboard with the editor");
         ShortcutAction::NewFile.set(Some(bold.clone()));
         let (active, blocked) = (ShortcutAction::NewFile.active_shortcut(), ShortcutAction::NewFile.blocked());
         ShortcutAction::NewFile.reset();
