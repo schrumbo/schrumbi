@@ -39,7 +39,7 @@ use crate::core::shortcuts::ShortcutAction;
 actions!(
     schrumbi_editor,
     [
-        Bold, Italic, InsertLink, InlineCode, ToggleTask, ToggleComment, MoveLineUp, MoveLineDown, CopyLineUp, CopyLineDown, DeleteLine, SelectLine, IndentLines, OutdentLines, ZoomIn, ZoomOut, ZoomReset,
+        Bold, Italic, InsertLink, InlineCode, ToggleTask, ToggleComment, MoveLineUp, MoveLineDown, CopyLineUp, CopyLineDown, DeleteLine, SelectLine, OpenLineBelow, OpenLineAbove, JoinLines, IndentLines, OutdentLines, ZoomIn, ZoomOut, ZoomReset,
         ListNewline, ListTab, ListBacktab, ExtractSelection, CardFromSelection, AskAiSelection, CardsAiSelection, ExplainAiSelection, PlainNewline, Strike, Mark, InlineMath, Quote, BulletList, NumberedList, Heading1, Heading2, Heading3, ToggleWrap
     ]
 );
@@ -1816,6 +1816,28 @@ impl NoteView {
         self.schedule_autosave(cx);
     }
 
+    /// Joins the open line of the live view with the line below it, as the join command does in the source.
+    fn join_next_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(live) = &self.live else { return };
+        if !live.single || live.cell.is_some() {
+            return;
+        }
+        let first_line = live.first_line;
+        let text = self.current_text(cx);
+        let start: usize = text.split('\n').take(first_line).map(|l| l.len() + 1).sum();
+        let caret = start + self.block.read(cx).selected_range().start.min(text.get(start..).map_or(0, |t| t.split('\n').next().map_or(0, str::len)));
+        let Some(edit) = edit_ops::join_lines(&text, caret..caret) else { return };
+        let (Some(head), Some(tail)) = (text.get(..edit.range.start), text.get(edit.range.end..)) else { return };
+        let joined = format!("{head}{}{tail}", edit.text);
+        let column = edit.select.start.saturating_sub(start);
+        self.history.push((text.to_string(), first_line));
+        self.future.clear();
+        self.live = None;
+        self.put_text(joined, cx);
+        self.open_line(first_line, Some(column), window, cx);
+        self.schedule_autosave(cx);
+    }
+
     /// Scrolls the note so the caret of the open field stands at least one line away from the top and the bottom edge.
     fn keep_caret_in_view(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let Some((caret, line)) = self.block.read(cx).cursor_layout() else { return };
@@ -2663,8 +2685,7 @@ impl NoteView {
 
     fn apply(&mut self, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         self.target().update(cx, |s, cx| {
-            s.set_selected_range(edit.range.clone(), cx);
-            s.replace(edit.text.clone(), window, cx);
+            s.replace_range(edit.range.clone(), edit.text.clone(), window, cx);
             s.set_selected_range(edit.select.clone(), cx);
         });
     }
@@ -2922,7 +2943,7 @@ impl NoteView {
                         click_me.update(cx, |n, cx| n.open_cell(item, row, column, Some(caret), window, cx));
                     }
                     None => {
-                        if let Some(range) = super::selectable::formula_at(drawn, at).and_then(|(formula, nth)| markdown_view::math_range(&text, &formula, nth)) {
+                        if let Some(range) = super::selectable::formula_at(drawn, at).and_then(|(formula, display)| markdown_view::math_range(&text, &formula, display, markdown_view::source_offset(&text, drawn, at))) {
                             click_me.update(cx, |n, cx| {
                                 n.open_line(segment.line, Some(range.start), window, cx);
                                 n.block.update(cx, |b, cx| b.set_selected_range(range, cx));
@@ -3406,10 +3427,36 @@ impl NoteView {
         }
         let Some(pasted) = item.text() else { return };
         let (s, r) = self.with_text(cx);
+        if r.is_empty() && !self.live.is_some_and(|l| l.cell.is_some()) && LINE_CLIPBOARD.with_borrow(|line| line.as_deref() == Some(pasted.as_str())) {
+            let nl = self.line_break(&s, cx);
+            self.apply(edit_ops::paste_line(&s, r.start, &pasted, nl), window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if let Some(edit) = edit_ops::pasted_link(&s, r, &pasted) {
             self.apply(edit, window, cx);
             cx.stop_propagation();
         }
+    }
+
+    /// Copy or cut with nothing selected takes the whole line with its line break; `false` leaves the action to the field.
+    fn copy_line(&mut self, cut: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let target = self.target();
+        if self.live.is_some_and(|l| l.cell.is_some()) || !target.read(cx).focus_handle(cx).is_focused(window) || (cut && !target.read(cx).is_editable()) {
+            return false;
+        }
+        let (s, r) = self.with_text(cx);
+        if !r.is_empty() {
+            return false;
+        }
+        let nl = self.line_break(&s, cx);
+        let Some(line) = edit_ops::line_text(&s, r.start, nl) else { return false };
+        super::drive::copy(line.clone(), cx);
+        LINE_CLIPBOARD.with_borrow_mut(|last| *last = Some(line));
+        if cut {
+            self.apply(edit_ops::delete_lines(&s, r), window, cx);
+        }
+        true
     }
 
     /// Copies dropped images next to the note and links them at the cursor.
@@ -3631,6 +3678,33 @@ impl NoteView {
                 let sel = edit_ops::select_lines(&s, r);
                 n.target().update(cx, |e, cx| e.set_selected_range(sel, cx));
             }))
+            .on_action(cx.listener(|n, _: &OpenLineBelow, w, cx| {
+                if n.live.is_some_and(|l| l.cell.is_some()) {
+                    return;
+                }
+                let (s, r) = n.with_text(cx);
+                let nl = n.line_break(&s, cx);
+                n.apply(edit_ops::open_line_below(&s, r, nl), w, cx);
+            }))
+            .on_action(cx.listener(|n, _: &OpenLineAbove, w, cx| {
+                if n.live.is_some_and(|l| l.cell.is_some()) {
+                    return;
+                }
+                let (s, r) = n.with_text(cx);
+                let nl = n.line_break(&s, cx);
+                n.apply(edit_ops::open_line_above(&s, r, nl), w, cx);
+            }))
+            .on_action(cx.listener(|n, _: &JoinLines, w, cx| {
+                if n.live.is_some_and(|l| l.cell.is_some()) {
+                    return;
+                }
+                let (s, r) = n.with_text(cx);
+                if let Some(e) = edit_ops::join_lines(&s, r) {
+                    n.apply(e, w, cx);
+                } else if n.live.as_ref().is_some_and(|l| l.single) {
+                    n.join_next_line(w, cx);
+                }
+            }))
             .on_action(cx.listener(|n, _: &IndentLines, w, cx| {
                 let (s, r) = n.with_text(cx);
                 n.apply(edit_ops::shift_lines(&s, r, 1), w, cx)
@@ -3710,6 +3784,16 @@ impl NoteView {
                 n.apply(edit_ops::set_heading(&s, r, 3), w, cx)
             }))
             .capture_action(cx.listener(|n, _: &gpui_kit::component::input::Paste, w, cx| n.paste(w, cx)))
+            .capture_action(cx.listener(|n, _: &gpui_kit::component::input::Copy, w, cx| {
+                if n.copy_line(false, w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|n, _: &gpui_kit::component::input::Cut, w, cx| {
+                if n.copy_line(true, w, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|n, _: &ListNewline, w, cx| {
                 if n.live.is_some_and(|l| l.cell.is_some()) {
                     if n.target().read(cx).completion_menu_state().open {
@@ -4448,6 +4532,7 @@ fn word_count(words: Option<usize>, caption: Option<AnyElement>, t: &Theme) -> D
 }
 
 thread_local! {
+    static LINE_CLIPBOARD: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     static HOVERED_TAB: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -4580,7 +4665,7 @@ pub fn document_bar(current: &Path, actions: AnyElement, t: &Theme, window: &Win
             menu
         })
     });
-    let show_files = show_files.then(|| Button::new("explorer-show").ghost().small().icon(menu_icon("panel-left")).tooltip(tr("Dateien einblenden")).on_click(|_, _, cx| super::notes_page::set_hidden(false, cx)));
+    let show_files = show_files.then(|| Button::new("explorer-show").ghost().small().icon(menu_icon("panel-left")).tooltip(format!("{}{}", tr("Dateien einblenden"), crate::core::shortcuts::ShortcutAction::ToggleExplorer.hint())).on_click(|_, _, cx| super::notes_page::set_hidden(false, cx)));
     let index = shown_index.unwrap_or(0);
     let scroll = state::tab_scroll(current, index, cx);
     let strip = fit.strip();

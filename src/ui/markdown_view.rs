@@ -875,15 +875,16 @@ fn note_sources<T>(src: &str, breaks: &Breaks, stack: &[(T, Vec<Block>, Vec<Inli
     }
 }
 
-/// Where the `nth` formula written like `formula` sits in `source`, its dollar signs included.
-pub fn math_range(source: &str, formula: &str, nth: usize) -> Option<std::ops::Range<usize>> {
+/// Where the formula written like `formula` sits in `source` nearest to byte `near`, its dollar signs included.
+pub fn math_range(source: &str, formula: &str, display: bool, near: usize) -> Option<std::ops::Range<usize>> {
     Parser::new_ext(source, markdown::options())
         .into_offset_iter()
         .filter_map(|(event, range)| match event {
-            Event::InlineMath(m) | Event::DisplayMath(m) if m.trim() == formula.trim() => Some(range),
+            Event::InlineMath(m) if !display && m.trim() == formula.trim() => Some(range),
+            Event::DisplayMath(m) if display && m.trim() == formula.trim() => Some(range),
             _ => None,
         })
-        .nth(nth)
+        .min_by_key(|range| range.start.abs_diff(near))
 }
 
 /// Finds where a place in drawn text sits in its source: the drawn text leaves out marks, the source has them.
@@ -3245,10 +3246,20 @@ mod tests {
     #[test]
     fn math_range_finds_the_written_formula_with_its_dollars() {
         let src = "Wert $x$ und $y$ und $x$\n\n$$\na^2\n$$\n";
-        assert_eq!(src.get(math_range(src, "x", 1).unwrap()), Some("$x$"));
-        assert_eq!(math_range(src, "x", 1).unwrap().start, src.rfind("$x$").unwrap());
-        assert_eq!(src.get(math_range(src, "a^2", 0).unwrap()), Some("$$\na^2\n$$"));
-        assert_eq!(math_range(src, "z", 0), None);
+        let last = src.rfind("$x$").unwrap();
+        assert_eq!(src.get(math_range(src, "x", false, last).unwrap()), Some("$x$"));
+        assert_eq!(math_range(src, "x", false, last + 1).unwrap().start, last);
+        assert_eq!(math_range(src, "x", false, 0).unwrap().start, 5);
+        assert_eq!(src.get(math_range(src, "a^2", true, 0).unwrap()), Some("$$\na^2\n$$"));
+        assert_eq!(math_range(src, "a^2", false, 0), None);
+        assert_eq!(math_range(src, "z", false, 0), None);
+    }
+
+    #[test]
+    fn a_display_formula_is_not_mistaken_for_an_inline_one() {
+        let src = "Sei $a$ und\n\n$$\na\n$$\n\ndann $a$.";
+        assert_eq!(src.get(math_range(src, "a", true, 0).unwrap()), Some("$$\na\n$$"));
+        assert_eq!(math_range(src, "a", false, src.len()).unwrap().start, src.rfind("$a$").unwrap());
     }
 
     use super::{cell_extent, column_widths, math_range, measured_rows, space, CellText};

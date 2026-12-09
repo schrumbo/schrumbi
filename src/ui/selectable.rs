@@ -58,18 +58,27 @@ const MARK_OPEN: char = '\u{2062}';
 const MARK_CLOSE: char = '\u{2063}';
 const MARK_DIGITS: [char; 4] = ['\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}'];
 
+#[derive(Default)]
+struct Formulas {
+    list: Vec<String>,
+    ids: std::collections::HashMap<String, usize>,
+}
+
 thread_local! {
-    static FORMULAS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static FORMULAS: std::cell::RefCell<Formulas> = std::cell::RefCell::new(Formulas::default());
 }
 
 /// An invisible tag after a formula's room that names the formula, so copied text can bring it back.
 fn formula_mark(formula: &str) -> String {
     let mut id = FORMULAS.with(|f| {
         let mut f = f.borrow_mut();
-        f.iter().position(|known| known == formula).unwrap_or_else(|| {
-            f.push(formula.to_string());
-            f.len() - 1
-        })
+        if let Some(id) = f.ids.get(formula) {
+            return *id;
+        }
+        let id = f.list.len();
+        f.list.push(formula.to_string());
+        f.ids.insert(formula.to_string(), id);
+        id
     });
     let mut digits = Vec::new();
     loop {
@@ -87,7 +96,12 @@ fn formula_mark(formula: &str) -> String {
 
 fn mark_formula(mark: &[char]) -> Option<String> {
     let id = mark.iter().try_fold(0usize, |id, c| MARK_DIGITS.iter().position(|d| d == c).map(|d| id * 4 + d))?;
-    FORMULAS.with(|f| f.borrow().get(id).cloned())
+    FORMULAS.with(|f| f.borrow().list.get(id).cloned())
+}
+
+fn mark_len(after_open: &[char]) -> Option<usize> {
+    let len = after_open.iter().take_while(|c| MARK_DIGITS.contains(c)).count();
+    ((1..=16).contains(&len) && after_open.get(len) == Some(&MARK_CLOSE)).then_some(len)
 }
 
 fn resolve(text: &str, with_formulas: bool) -> String {
@@ -97,7 +111,7 @@ fn resolve(text: &str, with_formulas: bool) -> String {
     while i < chars.len() {
         let c = chars[i];
         if c == MARK_OPEN
-            && let Some(len) = chars[i + 1..].iter().position(|c| *c == MARK_CLOSE)
+            && let Some(len) = mark_len(&chars[i + 1..])
         {
             if with_formulas && let Some(formula) = mark_formula(&chars[i + 1..i + 1 + len]) {
                 out.push('$');
@@ -119,13 +133,12 @@ fn resolve(text: &str, with_formulas: bool) -> String {
     out
 }
 
-/// The formula a click at byte `at` of drawn text landed on, and how many times the same formula came before it in that text. Display formulas draw their copy text, which starts with `$$`.
-pub fn formula_at(drawn: &str, at: usize) -> Option<(String, usize)> {
+/// The formula a click at byte `at` of drawn text landed on, and whether it is a display formula. Display formulas draw their copy text, which starts with `$$`.
+pub fn formula_at(drawn: &str, at: usize) -> Option<(String, bool)> {
     if let Some(inner) = drawn.strip_prefix("$$\n").and_then(|d| d.strip_suffix("\n$$")) {
-        return Some((inner.to_string(), 0));
+        return Some((inner.to_string(), true));
     }
     let chars: Vec<(usize, char)> = drawn.char_indices().collect();
-    let mut seen: Vec<String> = Vec::new();
     let mut i = 0;
     let mut run_start = None;
     while i < chars.len() {
@@ -133,16 +146,14 @@ pub fn formula_at(drawn: &str, at: usize) -> Option<(String, usize)> {
         if c == ROOM {
             run_start.get_or_insert(byte);
         } else if c == MARK_OPEN
-            && let Some(len) = chars[i + 1..].iter().position(|(_, c)| *c == MARK_CLOSE)
+            && let Some(len) = mark_len(&chars[i + 1..].iter().map(|(_, c)| *c).collect::<Vec<_>>())
         {
             let mark: Vec<char> = chars[i + 1..i + 1 + len].iter().map(|(_, c)| *c).collect();
             let formula = mark_formula(&mark);
-            if let (Some(formula), Some(start)) = (formula, run_start.take()) {
-                if (start..=byte).contains(&at) {
-                    let nth = seen.iter().filter(|f| **f == formula).count();
-                    return Some((formula, nth));
-                }
-                seen.push(formula);
+            if let (Some(formula), Some(start)) = (formula, run_start.take())
+                && (start..=byte).contains(&at)
+            {
+                return Some((formula, false));
             }
             i += len + 2;
             continue;
@@ -152,6 +163,35 @@ pub fn formula_at(drawn: &str, at: usize) -> Option<(String, usize)> {
         i += 1;
     }
     None
+}
+
+fn formula_rooms(text: &str) -> Vec<Range<usize>> {
+    if !text.contains(MARK_OPEN) {
+        return Vec::new();
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let plain: Vec<char> = chars.iter().map(|(_, c)| *c).collect();
+    let mut rooms = Vec::new();
+    let mut run_start = None;
+    let mut i = 0;
+    while i < chars.len() {
+        let (byte, c) = chars[i];
+        if c == ROOM {
+            run_start.get_or_insert(byte);
+        } else if c == MARK_OPEN
+            && let Some(len) = mark_len(&plain[i + 1..])
+        {
+            if let Some(start) = run_start.take() {
+                rooms.push(start..byte);
+            }
+            i += len + 2;
+            continue;
+        } else {
+            run_start = None;
+        }
+        i += 1;
+    }
+    rooms
 }
 
 /// Removes the room kept for pictures and formulas from drawn text.
@@ -479,10 +519,22 @@ impl Element for SelectableStyled {
         let (links, hitbox, layout) = (std::mem::take(&mut self.links), hitbox.clone(), layout.clone());
         let clicked_text = self.text.clone();
         let on_click = self.on_click.take();
+        let formula_rooms = formula_rooms(&self.text);
         let (whole, picked) = (self.stretch && on_click.is_none(), handle.clone());
         window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
             if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(window) && whole && TextSelection::selected_text(window, cx).is_empty() {
                 picked.set_local_selection(true, cx);
+                window.refresh();
+                return;
+            }
+            if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(window) && on_click.is_none() && TextSelection::selected_text(window, cx).is_empty()
+                && let Ok(at) = layout.index_for_position(e.position)
+                && let Some(room) = formula_rooms.iter().find(|r| r.contains(&at))
+                && let (Some(start), Some(end)) = (layout.position_for_index(room.start), layout.position_for_index(room.end))
+                && start.y == end.y
+            {
+                let middle = start.y + line / 2.;
+                TextSelection::select_between(point(start.x + px(0.5), middle), point(end.x + px(0.5), middle), window, cx);
                 window.refresh();
                 return;
             }
@@ -538,17 +590,24 @@ mod tests {
     }
 
     #[test]
-    fn a_click_finds_its_formula_and_which_one_of_equals() {
+    fn a_click_finds_its_formula() {
         let text = drawn(&[("A ", Some("x")), (" B ", Some("x")), (" C", None)]);
         let first = text.find(ROOM).unwrap();
-        assert_eq!(formula_at(&text, first + ROOM.len_utf8()), Some(("x".to_string(), 0)));
+        assert_eq!(formula_at(&text, first + ROOM.len_utf8()), Some(("x".to_string(), false)));
         let second = text.rfind(ROOM).unwrap();
-        assert_eq!(formula_at(&text, second), Some(("x".to_string(), 1)));
+        assert_eq!(formula_at(&text, second), Some(("x".to_string(), false)));
         assert_eq!(formula_at(&text, 0), None);
     }
 
     #[test]
+    fn an_invisible_times_in_real_text_is_kept() {
+        let text = format!("2\u{2062}x und {}", drawn(&[("", Some("y"))]));
+        assert_eq!(copy_text(&text), "2\u{2062}x und $y$");
+        assert_eq!(copy_text("\u{2062}\u{2063}"), "\u{2062}\u{2063}");
+    }
+
+    #[test]
     fn a_display_formula_names_itself() {
-        assert_eq!(formula_at("$$\nE=mc^2\n$$", 3), Some(("E=mc^2".to_string(), 0)));
+        assert_eq!(formula_at("$$\nE=mc^2\n$$", 3), Some(("E=mc^2".to_string(), true)));
     }
 }

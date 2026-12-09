@@ -752,7 +752,7 @@ impl Render for Pages {
                     (false, None) => tr("Wähle links eine Notiz oder lege eine neue an."),
                 }, &t);
                 if hidden {
-                    let bar = div().h(px(control::SUBBAR)).flex_none().flex().items_center().pl(px(space::S)).border_b_1().border_color(t.separator).child(Button::new("explorer-show").ghost().small().icon(menu_icon("panel-left")).tooltip(tr("Dateien einblenden")).on_click(|_, _, cx| super::notes_page::set_hidden(false, cx)));
+                    let bar = div().h(px(control::SUBBAR)).flex_none().flex().items_center().pl(px(space::S)).border_b_1().border_color(t.separator).child(Button::new("explorer-show").ghost().small().icon(menu_icon("panel-left")).tooltip(format!("{}{}", tr("Dateien einblenden"), crate::core::shortcuts::ShortcutAction::ToggleExplorer.hint())).on_click(|_, _, cx| super::notes_page::set_hidden(false, cx)));
                     div().size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(empty)).into_any_element()
                 } else {
                     empty.into_any_element()

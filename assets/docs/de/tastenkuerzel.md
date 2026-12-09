@@ -44,6 +44,7 @@ Alle Kürzel, so wie sie gerade eingestellt sind. Ändern kannst du sie in {key:
 | Befehl | Kürzel |
 |---|---|
 | {ui:Graph zeigen} | {key:showGraph} |
+| {ui:Dateien ein- oder ausblenden} | {key:toggleExplorer} |
 | {ui:Vollbild} | {key:toggleFullscreen} |
 
 ## Dokumente & Notizen
@@ -100,6 +101,9 @@ Alle Kürzel, so wie sie gerade eingestellt sind. Ändern kannst du sie in {key:
 | {ui:Zeile unten duplizieren} | {key:copyLineDown} |
 | {ui:Zeile löschen} | {key:deleteLine} |
 | {ui:Zeile auswählen} | {key:selectLine} |
+| {ui:Zeile darunter einfügen} | {key:openLineBelow} |
+| {ui:Zeile darüber einfügen} | {key:openLineAbove} |
+| {ui:Zeilen verbinden} | {key:joinLines} |
 | {ui:Einrücken} | {key:indent} |
 | {ui:Ausrücken} | {key:outdent} |
 | {ui:Schrift größer} | {key:zoomIn} |

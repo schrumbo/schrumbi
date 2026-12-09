@@ -600,6 +600,73 @@ pub fn select_lines(s: &str, sel: Range<usize>) -> Range<usize> {
     r
 }
 
+/// The line at the caret with its line break, what copying or cutting without a selection takes; `None` in an empty text.
+pub fn line_text(s: &str, caret: usize, nl: &str) -> Option<String> {
+    if s.is_empty() {
+        return None;
+    }
+    let r = selected_lines(s, &(caret..caret));
+    Some(format!("{}{nl}", s.get(r)?))
+}
+
+/// Puts a copied line in front of the line at the caret, which stays where it was in its line.
+pub fn paste_line(s: &str, caret: usize, line: &str, nl: &str) -> Edit {
+    let start = line_start(s, caret);
+    let body = line.strip_suffix('\n').map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+    let text = format!("{body}{nl}");
+    let at = caret + text.len();
+    Edit { range: start..start, text, select: at..at }
+}
+
+/// Opens an empty line below the last selected line; lists and quotes carry on like Return does.
+pub fn open_line_below(s: &str, sel: Range<usize>, nl: &str) -> Edit {
+    let end = selected_lines(s, &sel).end;
+    match newline_in(s, end, nl) {
+        Some(e) if !e.text.is_empty() => e,
+        _ => Edit { range: end..end, text: nl.into(), select: end + nl.len()..end + nl.len() },
+    }
+}
+
+/// Opens an empty line above the first selected line, with the same indentation.
+pub fn open_line_above(s: &str, sel: Range<usize>, nl: &str) -> Edit {
+    let start = selected_lines(s, &sel).start;
+    let indent: String = s.get(start..).unwrap_or_default().chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let caret = start + indent.len();
+    Edit { range: start..start, text: format!("{indent}{nl}"), select: caret..caret }
+}
+
+fn without_marker(line: &str) -> &str {
+    if let Some(quote) = quote_prefix(line) {
+        return line.get(quote.len()..).unwrap_or_default();
+    }
+    LIST_PREFIX.find(line).map_or(line, |m| line.get(m.end()..).unwrap_or_default())
+}
+
+/// Joins the line at the caret with the next one, or the selected lines with each other, separated by one space; the leading marker of a joined line goes. `None` on the last line.
+pub fn join_lines(s: &str, sel: Range<usize>) -> Option<Edit> {
+    let mut r = selected_lines(s, &sel);
+    if !s.get(r.clone())?.contains('\n') {
+        if r.end >= s.len() {
+            return None;
+        }
+        r.end = line_end(s, r.end + break_at(s, r.end));
+    }
+    let mut lines = rows(s.get(r.clone())?);
+    let mut text = lines.next().unwrap_or_default().trim_end().to_string();
+    let mut caret = r.start + text.len();
+    for row in lines {
+        let rest = without_marker(row).trim();
+        caret = r.start + text.len();
+        if !rest.is_empty() {
+            if !text.is_empty() {
+                text.push(' ');
+            }
+            text.push_str(rest);
+        }
+    }
+    Some(Edit { range: r, text, select: caret..caret })
+}
+
 /// Indents (`+1`) or outdents (`-1`) the selected lines by two spaces.
 pub fn shift_lines(s: &str, sel: Range<usize>, direction: i32) -> Edit {
     let r = selected_lines(s, &sel);
@@ -1662,5 +1729,73 @@ world");
         assert_eq!(&s[next], "b");
         let below = table_cell(s, 8, false).unwrap();
         assert_eq!(&s[below], "1");
+    }
+
+    #[test]
+    fn copies_pastes_and_cuts_the_line_without_a_selection() {
+        let s = "one\ntwo\nthree";
+        assert_eq!(line_text(s, 5, "\n").as_deref(), Some("two\n"));
+        assert_eq!(line_text(s, s.len(), "\n").as_deref(), Some("three\n"));
+        assert_eq!(line_text("", 0, "\n"), None);
+        let e = paste_line(s, 6, "two\n", "\n");
+        assert_eq!(apply(s, &e), "one\ntwo\ntwo\nthree");
+        assert_eq!(e.select, 10..10);
+        let crlf = "a\r\nb";
+        assert_eq!(line_text(crlf, 0, "\r\n").as_deref(), Some("a\r\n"));
+        assert_eq!(apply(crlf, &paste_line(crlf, 4, "x\n", "\r\n")), "a\r\nx\r\nb");
+        assert_eq!(apply("é\n", &paste_line("é\n", 2, "ü\n", "\n")), "ü\né\n");
+    }
+
+    #[test]
+    fn opens_a_line_below_and_above() {
+        let s = "one\ntwo";
+        let e = open_line_below(s, 1..1, "\n");
+        assert_eq!(apply(s, &e), "one\n\ntwo");
+        assert_eq!(e.select, 4..4);
+        let e = open_line_above(s, 5..5, "\n");
+        assert_eq!(apply(s, &e), "one\n\ntwo");
+        assert_eq!(e.select, 4..4);
+        let list = "- a\n- b";
+        let e = open_line_below(list, 1..1, "\n");
+        assert_eq!(apply(list, &e), "- a\n- \n- b");
+        assert_eq!(e.select, 6..6);
+        let numbered = "1. a";
+        assert_eq!(apply(numbered, &open_line_below(numbered, 0..0, "\n")), "1. a\n2. ");
+        let task = "- [x] a";
+        assert_eq!(apply(task, &open_line_below(task, 3..3, "\n")), "- [x] a\n- [ ] ");
+        let quote = "> a";
+        assert_eq!(apply(quote, &open_line_below(quote, 3..3, "\n")), "> a\n> ");
+        let empty_item = "- a\n- ";
+        assert_eq!(apply(empty_item, &open_line_below(empty_item, 5..5, "\n")), "- a\n- \n");
+        let indented = "  code";
+        let e = open_line_above(indented, 4..4, "\n");
+        assert_eq!(apply(indented, &e), "  \n  code");
+        assert_eq!(e.select, 2..2);
+        let crlf = "a\r\nb";
+        assert_eq!(apply(crlf, &open_line_below(crlf, 0..0, "\r\n")), "a\r\n\r\nb");
+        let two = "a\nb\nc";
+        assert_eq!(apply(two, &open_line_below(two, 0..3, "\n")), "a\nb\n\nc");
+        assert_eq!(apply("", &open_line_below("", 0..0, "\n")), "\n");
+    }
+
+    #[test]
+    fn joins_lines() {
+        let s = "one\ntwo\nthree";
+        let e = join_lines(s, 1..1).unwrap();
+        assert_eq!(apply(s, &e), "one two\nthree");
+        assert_eq!(e.select, 3..3);
+        assert!(join_lines(s, s.len()..s.len()).is_none());
+        assert_eq!(apply(s, &join_lines(s, 0..s.len()).unwrap()), "one two three");
+        let list = "intro  \n  - item\n* other\n3. num\n> quote";
+        assert_eq!(apply(list, &join_lines(list, 0..0).unwrap()), "intro item\n* other\n3. num\n> quote");
+        assert_eq!(apply(list, &join_lines(list, 0..list.len()).unwrap()), "intro item other num quote");
+        let blank = "a\n\nb";
+        assert_eq!(apply(blank, &join_lines(blank, 0..0).unwrap()), "a\nb");
+        assert_eq!(apply(blank, &join_lines(blank, 2..2).unwrap()), "a\nb");
+        let crlf = "a\r\n  b\r\nc";
+        assert_eq!(apply(crlf, &join_lines(crlf, 0..0).unwrap()), "a b\r\nc");
+        let selected = "a\nb\nc\nd";
+        assert_eq!(apply(selected, &join_lines(selected, 0..4).unwrap()), "a b\nc\nd");
+        assert_eq!(apply("Übung\n- 🐌", &join_lines("Übung\n- 🐌", 0..0).unwrap()), "Übung 🐌");
     }
 }

@@ -1219,7 +1219,7 @@ impl Render for NotesPage {
             .children(marks)
             .child(self.view_button(View::Tasks, "circle-check", tr("Aufgaben"), open_tasks, &t, cx))
             .child(div().flex_1())
-            .child(Button::new("explorer-hide").ghost().small().icon(menu_icon("panel-left-close")).tooltip(tr("Dateien ausblenden")).on_click(|_, _, cx| set_hidden(true, cx)))
+            .child(Button::new("explorer-hide").ghost().small().icon(menu_icon("panel-left-close")).tooltip(format!("{}{}", tr("Dateien ausblenden"), crate::core::shortcuts::ShortcutAction::ToggleExplorer.hint())).on_click(|_, _, cx| set_hidden(true, cx)))
             .child(Button::new("explorer-new").ghost().small().icon(menu_icon("square-pen")).tooltip(format!("{}{}", tr("Neue Notiz"), crate::core::shortcuts::ShortcutAction::NewFile.hint())).on_click(cx.listener(|s, _, window, cx| s.new_note(window, cx))))
             .child(Button::new("explorer-more").ghost().small().icon(menu_icon("ellipsis")).tooltip(tr("Mehr")).dropdown_menu({
                 let me = me.clone();

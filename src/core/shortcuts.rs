@@ -14,6 +14,7 @@ pub enum ShortcutAction {
     GoCards,
     GoForward,
     ShowGraph,
+    ToggleExplorer,
     GoModule1,
     GoModule2,
     GoModule3,
@@ -51,6 +52,9 @@ pub enum ShortcutAction {
     CopyLineDown,
     DeleteLine,
     SelectLine,
+    OpenLineBelow,
+    OpenLineAbove,
+    JoinLines,
     Indent,
     Outdent,
     ZoomIn,
@@ -113,7 +117,7 @@ fn s(key: &str, command: bool, shift: bool, option: bool, control: bool) -> Shor
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 73] = [
+    pub const ALL: [ShortcutAction; 77] = [
         Self::GoToday,
         Self::GoGrid,
         Self::GoRecord,
@@ -126,6 +130,7 @@ impl ShortcutAction {
         Self::GoBack,
         Self::GoForward,
         Self::ShowGraph,
+        Self::ToggleExplorer,
         Self::ToggleFullscreen,
         Self::ReopenTab,
         Self::QuickOpen,
@@ -159,6 +164,9 @@ impl ShortcutAction {
         Self::CopyLineDown,
         Self::DeleteLine,
         Self::SelectLine,
+        Self::OpenLineBelow,
+        Self::OpenLineAbove,
+        Self::JoinLines,
         Self::Indent,
         Self::Outdent,
         Self::ZoomIn,
@@ -200,6 +208,7 @@ impl ShortcutAction {
             Self::GoCards => "goCards",
             Self::GoForward => "goForward",
             Self::ShowGraph => "showGraph",
+            Self::ToggleExplorer => "toggleExplorer",
             Self::GoModule1 => "goModule1",
             Self::GoModule2 => "goModule2",
             Self::GoModule3 => "goModule3",
@@ -237,6 +246,9 @@ impl ShortcutAction {
             Self::CopyLineDown => "copyLineDown",
             Self::DeleteLine => "deleteLine",
             Self::SelectLine => "selectLine",
+            Self::OpenLineBelow => "openLineBelow",
+            Self::OpenLineAbove => "openLineAbove",
+            Self::JoinLines => "joinLines",
             Self::Indent => "indent",
             Self::Outdent => "outdent",
             Self::ZoomIn => "zoomIn",
@@ -279,7 +291,7 @@ impl ShortcutAction {
     pub fn group(self) -> Group {
         match self {
             Self::GoToday | Self::GoGrid | Self::GoRecord | Self::GoInbox | Self::GoNotes | Self::GoCards | Self::GoForward | Self::GoModule1 | Self::GoModule2 | Self::GoModule3 | Self::GoBack => Group::Navigation,
-            Self::ShowGraph | Self::ToggleFullscreen => Group::View,
+            Self::ShowGraph | Self::ToggleExplorer | Self::ToggleFullscreen => Group::View,
             Self::Sync | Self::DailyNote | Self::OpenInObsidian | Self::QuickOpen | Self::SearchFiles | Self::OpenOtherWorkspace | Self::NewEntry | Self::NewFile | Self::ToggleInspector | Self::ToggleAi | Self::Refresh => Group::General,
             Self::CloseTab | Self::ReopenTab | Self::NextTab | Self::PreviousTab | Self::TogglePreview | Self::SplitPreview | Self::ExportPdf | Self::FindInNote | Self::RenameNote | Self::ToggleLive | Self::MarkText | Self::RotatePagesLeft | Self::RotatePagesRight | Self::MovePagesUp | Self::MovePagesDown | Self::DeletePages | Self::InsertPdf | Self::PenTool | Self::EraserTool | Self::NoteTool | Self::ExportMarkedPdf | Self::PageList | Self::NoteOnSelection | Self::SelectTool | Self::MarkList | Self::InkBlack | Self::InkRed | Self::InkBlue | Self::InkGreen | Self::InkThin | Self::InkThick => Group::Documents,
             _ => Group::Editor,
@@ -309,6 +321,7 @@ impl ShortcutAction {
             Self::GoCards => "Karten",
             Self::GoForward => "Vorwärts",
             Self::ShowGraph => "Graph zeigen",
+            Self::ToggleExplorer => "Dateien ein- oder ausblenden",
             Self::GoModule1 => "Modul 1",
             Self::GoModule2 => "Modul 2",
             Self::GoModule3 => "Modul 3",
@@ -346,6 +359,9 @@ impl ShortcutAction {
             Self::CopyLineDown => "Zeile unten duplizieren",
             Self::DeleteLine => "Zeile löschen",
             Self::SelectLine => "Zeile auswählen",
+            Self::OpenLineBelow => "Zeile darunter einfügen",
+            Self::OpenLineAbove => "Zeile darüber einfügen",
+            Self::JoinLines => "Zeilen verbinden",
             Self::Indent => "Einrücken",
             Self::Outdent => "Ausrücken",
             Self::ZoomIn => "Schrift größer",
@@ -393,6 +409,7 @@ impl ShortcutAction {
                 Self::Refresh => return Some(s("f5", false, false, false, false)),
                 Self::ToggleFullscreen => return Some(s("f11", false, false, false, false)),
                 Self::ToggleInspector => return Some(s("i", true, true, false, false)),
+                Self::JoinLines => return Some(s("j", true, false, false, false)),
                 _ => {}
             }
         }
@@ -412,6 +429,7 @@ impl ShortcutAction {
             Self::GoCards => s("6", true, false, false, false),
             Self::GoForward => s("-", false, true, false, true),
             Self::ShowGraph => s("g", true, false, false, false),
+            Self::ToggleExplorer => s("b", true, false, true, false),
             Self::GoModule1 => s("7", true, false, false, false),
             Self::GoModule2 => s("8", true, false, false, false),
             Self::GoModule3 => s("9", true, false, false, false),
@@ -449,6 +467,9 @@ impl ShortcutAction {
             Self::CopyLineDown => s("down", false, true, true, false),
             Self::DeleteLine => s("k", true, true, false, false),
             Self::SelectLine => s("l", true, false, false, false),
+            Self::OpenLineBelow => s("return", true, false, true, false),
+            Self::OpenLineAbove => s("return", true, true, false, false),
+            Self::JoinLines => s("j", false, false, false, true),
             Self::Indent => s("]", true, false, false, false),
             Self::Outdent => s("[", true, false, false, false),
             Self::ZoomIn => s("+", true, false, false, false),

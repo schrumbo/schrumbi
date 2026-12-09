@@ -31,7 +31,7 @@ impl gpui_base::input::LanguageProvider for ComponentLanguages {
 pub(crate) fn init(cx: &mut gpui::App) {
     gpui_base::input::set_language_provider(
         std::rc::Rc::new(ComponentLanguages {
-            defaults: ["text", "json", "python"]
+            defaults: ["text", "json", "python", "markdown"]
                 .into_iter()
                 .map(|name| (name, std::rc::Rc::new(default_language_config(name))))
                 .collect(),
@@ -67,6 +67,17 @@ fn default_language_config(language: &str) -> LanguageConfig {
                 .map(|p| p.not_in([SyntaxContext::String, SyntaxContext::Comment])),
             ),
         "python" => LanguageConfig::default().indentation_rules(PYTHON_INDENT.clone()),
+        "markdown" => {
+            let mut config = LanguageConfig::default();
+            config
+                .auto_closing_pairs
+                .get_or_insert_with(Vec::new)
+                .push(
+                    AutoClosingPair::new("$", "$")
+                        .not_in([SyntaxContext::String, SyntaxContext::Comment]),
+                );
+            config
+        }
         _ => LanguageConfig::default(),
     }
 }
@@ -93,6 +104,24 @@ mod tests {
                 .iter()
                 .all(|p| p.open.as_ref() != "'" && p.open.as_ref() != "(")
         );
+    }
+
+    #[test]
+    fn markdown_also_closes_math_dollars() {
+        let opens = |language: &str| -> Vec<String> {
+            default_language_config(language)
+                .auto_closing_pairs
+                .unwrap()
+                .iter()
+                .map(|p| p.open.to_string())
+                .collect()
+        };
+        let markdown = opens("markdown");
+        for open in ["(", "[", "{", "\"", "'", "$"] {
+            assert!(markdown.iter().any(|o| o == open), "{open}");
+        }
+        assert!(!opens("rust").iter().any(|o| o == "$"));
+        assert!(!opens("text").iter().any(|o| o == "$"));
     }
 
     #[test]

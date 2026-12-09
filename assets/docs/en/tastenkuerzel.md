@@ -44,6 +44,7 @@ All shortcuts as they are currently set. You can change them in {key:OpenSetting
 | Command | Shortcut |
 |---|---|
 | {ui:Graph zeigen} | {key:showGraph} |
+| {ui:Dateien ein- oder ausblenden} | {key:toggleExplorer} |
 | {ui:Vollbild} | {key:toggleFullscreen} |
 
 ## Documents & Notes
@@ -100,6 +101,9 @@ All shortcuts as they are currently set. You can change them in {key:OpenSetting
 | {ui:Zeile unten duplizieren} | {key:copyLineDown} |
 | {ui:Zeile löschen} | {key:deleteLine} |
 | {ui:Zeile auswählen} | {key:selectLine} |
+| {ui:Zeile darunter einfügen} | {key:openLineBelow} |
+| {ui:Zeile darüber einfügen} | {key:openLineAbove} |
+| {ui:Zeilen verbinden} | {key:joinLines} |
 | {ui:Einrücken} | {key:indent} |
 | {ui:Ausrücken} | {key:outdent} |
 | {ui:Schrift größer} | {key:zoomIn} |

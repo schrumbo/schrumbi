@@ -168,7 +168,7 @@ fn commands(cx: &App) -> Vec<Command> {
         add(&edit, tr("In Notiz ersetzen"), "replace", Some(if cfg!(target_os = "macos") { Shortcut { key: "f".into(), command: true, shift: false, option: true, control: false } } else { fixed_shortcut("h", false) }.display()), Run::NoteAction(Box::new(super::find_bar::ReplaceInNote)));
         use super::documents as d;
         let chord = |key: &str, shift: bool, option: bool| Shortcut { key: key.into(), command: true, shift, option, control: false }.display();
-        let configurable: [(S, &'static str, Box<dyn Action>); 14] = [
+        let configurable: [(S, &'static str, Box<dyn Action>); 17] = [
             (S::Bold, "bold", Box::new(d::Bold)),
             (S::Italic, "italic", Box::new(d::Italic)),
             (S::Link, "link", Box::new(d::InsertLink)),
@@ -181,6 +181,9 @@ fn commands(cx: &App) -> Vec<Command> {
             (S::CopyLineDown, "copy", Box::new(d::CopyLineDown)),
             (S::DeleteLine, "trash-2", Box::new(d::DeleteLine)),
             (S::SelectLine, "text-search", Box::new(d::SelectLine)),
+            (S::OpenLineBelow, "corner-down-left", Box::new(d::OpenLineBelow)),
+            (S::OpenLineAbove, "corner-up-left", Box::new(d::OpenLineAbove)),
+            (S::JoinLines, "merge", Box::new(d::JoinLines)),
             (S::Indent, "arrow-right", Box::new(d::IndentLines)),
             (S::Outdent, "arrow-left", Box::new(d::OutdentLines)),
         ];
@@ -285,7 +288,7 @@ fn commands(cx: &App) -> Vec<Command> {
         add(&notes, label, "layout-grid", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.open_layout(&name)))));
     }
     if in_notes {
-        add(&notes, tr("Dateien ein- oder ausblenden"), "panel-left", None, Run::Call(Rc::new(|cx| super::notes_page::set_hidden(!crate::core::prefs::get().notes_explorer_hidden, cx))));
+        add(&notes, S::ToggleExplorer.label(), "panel-left", keys(S::ToggleExplorer), Run::Action(Box::new(app::ToggleExplorer)));
     }
     add(&notes, S::ShowGraph.label(), "waypoints", keys(S::ShowGraph), Run::Action(Box::new(app::ShowGraph)));
     if let Some(note) = active {

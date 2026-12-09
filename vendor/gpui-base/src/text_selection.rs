@@ -2892,6 +2892,24 @@ impl TextSelection {
         }
     }
 
+    /// Selects the text between two window points, as a drag from `from` to `to` would.
+    pub fn select_between(
+        from: Point<Pixels>,
+        to: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(state) = live_text_selection_state(window, cx) {
+            state.update(cx, |state, cx| {
+                state.begin_in_window(from, false, window, cx);
+                state.update_impl(to, Some(window), cx);
+                state.mouse_down_prepared = false;
+                state.end(cx);
+            });
+            WindowSelectionState::resolve_content_keys(&state, cx);
+        }
+    }
+
     /// Calls `callback` whenever the touch selection changes: it appears, its
     /// handles move, its menu opens or closes, or it goes away. Whoever draws
     /// the handles and the menu re-renders from here.

@@ -22,6 +22,7 @@ actions!(
         Redo,
         CommandPalette,
         ShowGraph,
+        ToggleExplorer,
         ShowShortcuts,
         ShowHelp,
         NewEntry,
@@ -135,6 +136,11 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Redo, cx| act(cx, |l| l.redo()));
     cx.on_action(|_: &ShowGraph, cx| {
         act(cx, |l| if l.root.is_some() { l.show_graph(None) })
+    });
+    cx.on_action(|_: &ToggleExplorer, cx| {
+        if act(cx, |l| l.root.is_some()) {
+            super::notes_page::set_hidden(!prefs::get().notes_explorer_hidden, cx);
+        }
     });
     cx.on_action(|_: &CommandPalette, cx| {
         prefs::mark_used("palette");
@@ -520,6 +526,7 @@ pub fn bind_keys(cx: &mut App) {
             binding(ShortcutAction::GoCards, GoCards, None),
             binding(ShortcutAction::GoForward, GoForward, None),
             binding(ShortcutAction::ShowGraph, ShowGraph, None),
+            binding(ShortcutAction::ToggleExplorer, ToggleExplorer, None),
             binding(ShortcutAction::ReopenTab, ReopenTab, None),
             binding(ShortcutAction::QuickOpen, QuickOpen, None),
             binding(ShortcutAction::SearchFiles, SearchFiles, None),
