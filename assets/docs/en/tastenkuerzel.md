@@ -35,6 +35,7 @@ All shortcuts as they are currently set. You can change them in {key:OpenSetting
 | {ui:Inbox} | {key:goInbox} |
 | {ui:Notizen} | {key:goNotes} |
 | {ui:Karten} | {key:goCards} |
+| {ui:Moodle} | {key:goMoodle} |
 | First, second, third module | {key:goModule1}, {key:goModule2}, {key:goModule3} |
 | {ui:Zurück} | {key:goBack} |
 | {ui:Vorwärts} | {key:goForward} |

@@ -1,0 +1,1 @@
+{"exception":"webservice_access_exception","errorcode":"accessexception","message":"Ausnahme bei der Zugriffskontrolle","debuginfo":"Access to the function core_enrol_get_users_courses() is not allowed. wstoken=abcdef123456"}

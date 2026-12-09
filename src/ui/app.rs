@@ -56,6 +56,7 @@ actions!(
         GoRecord,
         GoInbox,
         GoCards,
+        GoMoodle,
         GoNotes,
         SearchFiles,
         NextTab,
@@ -129,6 +130,7 @@ pub fn init(cx: &mut App) {
     quit_on_terminate(cx);
     cx.on_app_quit(|_| {
         crate::core::prefs::flush();
+        crate::core::moodle::record::flush();
         async {}
     })
     .detach();
@@ -221,6 +223,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &GoRecord, cx| route(Route::Record)(cx));
     cx.on_action(|_: &GoInbox, cx| route(Route::Inbox)(cx));
     cx.on_action(|_: &GoCards, cx| route(Route::Cards)(cx));
+    cx.on_action(|_: &GoMoodle, cx| route(Route::Moodle)(cx));
     cx.on_action(|_: &GoNotes, cx| act(cx, |l| l.show_notes()));
     cx.on_action(|_: &SearchFiles, cx| route(Route::Search)(cx));
     cx.on_action(|a: &GoModule, cx| route(Route::Module(a.0.clone()))(cx));
@@ -524,6 +527,7 @@ pub fn bind_keys(cx: &mut App) {
             binding(ShortcutAction::GoInbox, GoInbox, None),
             binding(ShortcutAction::GoNotes, GoNotes, None),
             binding(ShortcutAction::GoCards, GoCards, None),
+            binding(ShortcutAction::GoMoodle, GoMoodle, None),
             binding(ShortcutAction::GoForward, GoForward, None),
             binding(ShortcutAction::ShowGraph, ShowGraph, None),
             binding(ShortcutAction::ToggleExplorer, ToggleExplorer, None),
@@ -591,6 +595,7 @@ pub fn rebuild_menus(cx: &mut App) {
         MenuItem::action(tr("Inbox"), GoInbox),
         MenuItem::action(tr("Notizen"), GoNotes),
         MenuItem::action(tr("Karten"), GoCards),
+        MenuItem::action(tr("Moodle"), GoMoodle),
         MenuItem::separator(),
         MenuItem::action(tr("Tagesnotiz öffnen"), DailyNote),
         MenuItem::action(tr("Graph zeigen"), ShowGraph),

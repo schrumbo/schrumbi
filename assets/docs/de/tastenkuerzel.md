@@ -35,6 +35,7 @@ Alle Kürzel, so wie sie gerade eingestellt sind. Ändern kannst du sie in {key:
 | {ui:Inbox} | {key:goInbox} |
 | {ui:Notizen} | {key:goNotes} |
 | {ui:Karten} | {key:goCards} |
+| {ui:Moodle} | {key:goMoodle} |
 | Erstes, zweites, drittes Modul | {key:goModule1}, {key:goModule2}, {key:goModule3} |
 | {ui:Zurück} | {key:goBack} |
 | {ui:Vorwärts} | {key:goForward} |
