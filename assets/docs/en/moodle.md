@@ -72,6 +72,7 @@ vpn.uni-example.edu
 | IPsec, on Windows also OpenVPN and AnyConnect | only for the whole computer: turn the VPN on as usual |
 
 - If OpenConnect or OpenVPN is missing, Schrumbi offers {ui:Installieren} with Homebrew; otherwise {ui:Anleitung öffnen} leads to the instructions.
+- Schrumbi refuses an OpenVPN file it cannot read safely; download a new one from your university then.
 - If your university asks for a code, the question is in the window. The code is never saved. Next time the university asks again, then {ui:Code eingeben} helps.
 - If Schrumbi cannot check the certificate, it asks once. Only choose {ui:Vertrauen} if the address comes from your university.
 - If your university uses eduVPN, download a WireGuard file from its eduVPN page and drag it in.

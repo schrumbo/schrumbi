@@ -266,11 +266,6 @@ pub fn openvpn_windows_answer() -> String {
     tr("Das ist eine OpenVPN-Datei. Unter Windows geht OpenVPN nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.")
 }
 
-/// The answer when the OpenVPN on this computer is older than Schrumbi can use.
-pub fn openvpn_too_old_answer() -> String {
-    tr("Dein OpenVPN ist dafür zu alt. Schrumbi braucht Version 2.7 oder neuer.")
-}
-
 /// VPN kinds that Schrumbi recognises but cannot use for Moodle alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {

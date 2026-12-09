@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::base::actions::Cancel;
 use gpui_kit::component::Disableable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -127,13 +128,13 @@ pub struct MoodleAccess {
     primary: FocusHandle,
     other: FocusHandle,
     test: FocusHandle,
+    keep: FocusHandle,
     paste_clear: bool,
     run: u64,
     code: Entity<InputState>,
     code_clear: bool,
     probed: Option<Probed>,
     installing: bool,
-    detail: Option<String>,
     signing: Option<Signing>,
     ask: Option<Ask>,
     picked: Option<usize>,
@@ -166,7 +167,7 @@ pub fn entry(address: String, t: &Theme) -> Div {
 
 impl MoodleAccess {
     fn new(address: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let paste = cx.new(|cx| TextareaState::new(window, cx).placeholder(if cfg!(unix) { tr("Adresse des VPN-Zugangs oder Proxys, oder Inhalt der Datei") } else { tr("Proxy-Adresse oder Inhalt der WireGuard-Datei") }).auto_grow(2, 6));
+        let paste = cx.new(|cx| TextareaState::new(window, cx).placeholder(if cfg!(unix) { tr("Adresse deines VPN-Zugangs oder Proxys, oder Inhalt der Datei") } else { tr("Proxy-Adresse oder Inhalt der WireGuard-Datei") }).auto_grow(2, 6));
         let user = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let address_field = cx.new(|cx| InputState::new(window, cx).placeholder(tr("moodle.uni-beispiel.de")));
@@ -216,13 +217,13 @@ impl MoodleAccess {
             primary: cx.focus_handle(),
             other: cx.focus_handle(),
             test: cx.focus_handle(),
+            keep: cx.focus_handle(),
             paste_clear: false,
             run: 0,
             code,
             code_clear: false,
             probed: None,
             installing: false,
-            detail: None,
             signing: None,
             ask: None,
             picked: None,
@@ -300,7 +301,6 @@ impl MoodleAccess {
 
     fn take(&mut self, found: Detected, cx: &mut Context<Self>) {
         self.clear_sign();
-        self.detail = None;
         let ask_address = self.known_address.is_none() && self.address.read(cx).value().trim().is_empty();
         if let Detected::Ready(access) = &found
             && let Some(helper) = Helper::of(access)
@@ -356,7 +356,6 @@ impl MoodleAccess {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         self.clear_sign();
-        self.detail = None;
         self.candidate = None;
         self.check = Check::Idle;
         self.broken_shown = false;
@@ -574,15 +573,38 @@ impl MoodleAccess {
         cx.notify();
     }
 
+    fn keep(&mut self, cx: &mut Context<Self>) {
+        self.replacing = false;
+        self.candidate = None;
+        self.aim = Some(Aim::Primary);
+        cx.notify();
+    }
+
+    fn escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.signing.is_some() && (self.ask.is_some() || self.check == Check::Running) {
+            self.run += 1;
+            self.clear_sign();
+            self.check = Check::Idle;
+            self.code_clear = true;
+            self.aim = Some(Aim::Primary);
+            cx.notify();
+            return true;
+        }
+        if self.replacing && self.check != Check::Running {
+            self.keep(cx);
+            return true;
+        }
+        false
+    }
+
     fn install(&mut self, helper: Helper, brew: PathBuf, upgrade: bool, cx: &mut Context<Self>) {
         if self.installing {
             return;
         }
         self.installing = true;
-        self.detail = None;
         self.check = Check::Idle;
         cx.notify();
-        let task = cx.background_spawn(async move { helper.brew(&brew, upgrade).map_err(|e| e.to_string()) });
+        let task = cx.background_spawn(async move { helper.brew(&brew, upgrade).map_err(|_| ()) });
         cx.spawn(async move |p, cx| {
             let result = task.await;
             let _ = p.update(cx, |p, cx| {
@@ -592,9 +614,8 @@ impl MoodleAccess {
                         p.probed = None;
                         p.probe(helper, cx);
                     }
-                    Err(e) => {
-                        p.check = Check::Failed(if upgrade { tr("Das Aktualisieren hat nicht geklappt.") } else { tr("Das Installieren hat nicht geklappt.") });
-                        p.detail = Some(e);
+                    Err(()) => {
+                        p.check = Check::Failed(if upgrade { tr("Das Aktualisieren hat nicht geklappt. Versuch es noch einmal.") } else { tr("Das Installieren hat nicht geklappt. Versuch es noch einmal.") });
                         p.aim = Some(Aim::Primary);
                     }
                 }
@@ -690,7 +711,7 @@ impl MoodleAccess {
             .flex_col()
             .gap(px(space::S))
             .child(div().flex().items_center().gap(px(space::S)).child(icon("shield-check", iconsize::L, t.accent)).child(div().text_size(px(font::TITLE3)).font_weight(FontWeight::BOLD).child(tr("Moodle über das Uni-Netz"))))
-            .child(div().text_color(t.secondary).child(tr("Ist Moodle nur auf dem Campus oder mit VPN erreichbar? Dann kann Schrumbi das VPN oder den Proxy deiner Uni nutzen – nur für Moodle. Alles andere auf deinem Computer bleibt, wie es ist.")))
+            .child(div().text_color(t.secondary).child(tr("Ist Moodle nur auf dem Campus oder mit VPN erreichbar? Dann kann Schrumbi das VPN deiner Uni nutzen – nur für Moodle. Alles andere auf deinem Computer bleibt, wie es ist.")))
     }
 
     fn notice(text: String, icon_name: &'static str, color: Hsla, t: &Theme) -> Div {
@@ -804,33 +825,30 @@ impl MoodleAccess {
                 Access::OpenConnect { gateway } => access::windows_answer(gateway),
                 _ => access::openvpn_windows_answer(),
             };
-            return self.quiet(text, Button::new("moodle-access-other").label(tr("Andere Datei wählen")).track_focus(&self.other).on_click(cx.listener(|p, _, _, cx| p.choose(cx))), t, cx);
+            return self.quiet(text, Button::new("moodle-access-other").label(tr("Andere Datei wählen…")).track_focus(&self.other).on_click(cx.listener(|p, _, _, cx| p.choose(cx))), t, cx);
         }
         let Some(helper) = Helper::of(access) else { return div() };
         let Some(probed) = self.probed.as_ref().filter(|p| p.helper == helper) else { return div() };
         let busy = self.installing;
+        let failed = matches!(self.check, Check::Failed(_));
         match &probed.found {
             Found::Ready { .. } => self.sign_form(access, t, cx),
             Found::Missing { brew: Some(brew) } => {
                 let brew = brew.clone();
-                let lead = Button::new("moodle-access-install").primary().label(tr("Installieren")).track_focus(&self.primary).loading(busy).disabled(busy).on_click(cx.listener(move |p, _, _, cx| p.install(helper, brew.clone(), false, cx)));
-                self.quiet(trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&helper.name()]), lead, t, cx).child(caption(tr("Schrumbi installiert es mit Homebrew. Das dauert ein paar Minuten."), t)).children(self.check_line(t)).children(self.detail.clone().map(|d| caption(d, t)))
+                let lead = Button::new("moodle-access-install").primary().label(if failed { tr("Erneut versuchen") } else { tr("Installieren") }).track_focus(&self.primary).loading(busy).disabled(busy).on_click(cx.listener(move |p, _, _, cx| p.install(helper, brew.clone(), false, cx)));
+                self.quiet(trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&helper.name()]), lead, t, cx).child(caption(tr("Schrumbi installiert es selbst. Das dauert ein paar Minuten."), t)).children(self.check_line(t))
             }
             Found::Missing { brew: None } => {
                 let text = trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@. Es geht auch ohne: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.", &[&helper.name()]);
                 self.quiet(text, Self::guide_button(helper).track_focus(&self.primary), t, cx)
             }
             Found::TooOld { .. } => {
-                let text = match helper {
-                    Helper::OpenVpn => access::openvpn_too_old_answer(),
-                    Helper::OpenConnect => tr("Dein OpenConnect ist dafür zu alt. Schrumbi braucht Version 9 oder neuer."),
-                };
                 match probed.brew.clone() {
                     Some(brew) => {
-                        let lead = Button::new("moodle-access-upgrade").primary().label(tr("Aktualisieren")).track_focus(&self.primary).loading(busy).disabled(busy).on_click(cx.listener(move |p, _, _, cx| p.install(helper, brew.clone(), true, cx)));
-                        self.quiet(text, lead, t, cx).children(self.check_line(t)).children(self.detail.clone().map(|d| caption(d, t)))
+                        let lead = Button::new("moodle-access-upgrade").primary().label(if failed { tr("Erneut versuchen") } else { tr("Aktualisieren") }).track_focus(&self.primary).loading(busy).disabled(busy).on_click(cx.listener(move |p, _, _, cx| p.install(helper, brew.clone(), true, cx)));
+                        self.quiet(trf("Das Hilfsprogramm %@ ist veraltet. Schrumbi kann es aktualisieren.", &[&helper.name()]), lead, t, cx).children(self.check_line(t))
                     }
-                    None => self.quiet(text, Self::guide_button(helper).track_focus(&self.primary), t, cx),
+                    None => self.quiet(trf("Das Hilfsprogramm %@ ist veraltet. In der Anleitung steht, wie du es aktualisierst.", &[&helper.name()]), Self::guide_button(helper).track_focus(&self.primary), t, cx),
                 }
             }
         }
@@ -883,25 +901,20 @@ impl MoodleAccess {
                 }
             }
             Some(Detected::Unsupported(kind)) => {
-                body = body.child(self.quiet(kind.message(), Button::new("moodle-access-other").label(tr("Andere Datei wählen")).track_focus(&self.other).on_click(cx.listener(|p, _, _, cx| p.choose(cx))), t, cx));
+                body = body.child(self.quiet(kind.message(), Button::new("moodle-access-other").label(tr("Andere Datei wählen…")).track_focus(&self.other).on_click(cx.listener(|p, _, _, cx| p.choose(cx))), t, cx));
             }
             _ => {
                 let broken = match &self.candidate {
                     Some(Detected::Broken(why)) if self.broken_shown => Some(why.clone()),
                     _ => None,
                 };
-                let drop_caption = if cfg!(unix) { tr("WireGuard, OpenVPN oder Cisco AnyConnect. Die Datei bekommst du beim Rechenzentrum deiner Uni.") } else { tr("Die Datei bekommst du beim Rechenzentrum deiner Uni.") };
+                let drop_caption = if cfg!(unix) { tr("Die Datei bekommst du beim Rechenzentrum deiner Uni. Es geht mit WireGuard, OpenVPN und Cisco AnyConnect.") } else { tr("Die Datei bekommst du beim Rechenzentrum deiner Uni.") };
                 body = body
                     .child(div().flex().flex_col().gap(px(space::XS)).child(self.drop_zone(t, cx)).child(caption(drop_caption, t)))
                     .child(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(tr("Oder einfügen"))).child(Textarea::new(&self.paste)))
                     .children(broken.map(|why| Self::notice(why, "info", t.secondary, t)));
                 if self.replacing {
-                    body = body.child(div().flex().child(Button::new("moodle-access-keep").label(tr("Abbrechen")).on_click(cx.listener(|p, _, _, cx| {
-                        p.replacing = false;
-                        p.candidate = None;
-                        p.aim = Some(Aim::Primary);
-                        cx.notify();
-                    }))));
+                    body = body.child(div().flex().child(Button::new("moodle-access-keep").label(tr("Abbrechen")).track_focus(&self.keep).on_click(cx.listener(|p, _, _, cx| p.keep(cx)))));
                 }
             }
         }
@@ -913,6 +926,11 @@ impl MoodleAccess {
         let signed_in = super::moodle_page::signed_in(cx);
         let needs_you = self.ask.is_none() && Helper::of(saved).is_some() && (signin::waiting(saved) || matches!(&self.check, Check::Failed(e) if *e == access::needs_you_text()));
         let signing = self.signing.is_some();
+        let remove = if running {
+            div().text_size(px(font::CALLOUT)).text_color(t.accent_text).opacity(tint::DISABLED).child(tr("Entfernen")).into_any_element()
+        } else {
+            link_button("moodle-access-remove", tr("Entfernen"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(|p, _, _, cx| p.remove(cx))).into_any_element()
+        };
         let actions = self.ask_panel(t, cx).unwrap_or_else(|| {
             div()
                 .flex()
@@ -941,7 +959,7 @@ impl MoodleAccess {
                     .p(px(space::M))
                     .rounded(px(radius::CONTROL))
                     .bg(t.ink.opacity(tint::QUIET_BOX))
-                    .child(div().flex().items_center().gap(px(space::S)).child(div().flex_1().font_weight(FontWeight::MEDIUM).child(tr("Moodle läuft über das Uni-Netz."))).child(link_button("moodle-access-remove", tr("Entfernen"), t).text_size(px(font::CALLOUT)).when(running, |b| b.opacity(tint::DISABLED).cursor_default()).on_click(cx.listener(|p, _, _, cx| p.remove(cx)))))
+                    .child(div().flex().items_center().gap(px(space::S)).child(div().flex_1().font_weight(FontWeight::MEDIUM).child(tr("Moodle läuft über das Uni-Netz."))).child(remove))
                     .child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(saved.summary())),
             )
             .when(self.known_address.is_none(), |d| d.child(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(tr("Moodle-Adresse"))).child(Input::new(&self.address).disabled(running))))
@@ -992,6 +1010,10 @@ impl Render for MoodleAccess {
             Some(a) if !self.replacing => self.saved(a, &t, cx),
             _ => self.setup(&t, cx),
         };
-        div().id("moodle-access").track_focus(&self.root).flex().flex_col().gap(px(space::L)).p(px(space::XL)).child(self.header(&t)).children(removed).child(body)
+        div().id("moodle-access").track_focus(&self.root).on_action(cx.listener(|p, _: &Cancel, _, cx| {
+            if !p.escape(cx) {
+                cx.propagate();
+            }
+        })).flex().flex_col().gap(px(space::L)).p(px(space::XL)).child(self.header(&t)).children(removed).child(body)
     }
 }
