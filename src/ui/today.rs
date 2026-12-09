@@ -32,6 +32,7 @@ pub fn render(lib: &Library, width: f32, setup: Option<AnyElement>, covers_calen
         .children(attention(lib, t))
         .children(inbox_hint(lib, t))
         .children(cards_hint(t))
+        .children(moodle_hint(lib, t))
         .child(board::render(width < 7. * 100. + 36. + 48.))
         .children(exams(lib, t))
         .children(recent_notes(t))
@@ -364,6 +365,18 @@ fn cards_hint(t: &Theme) -> Option<Stateful<Div>> {
             .child(icon("layers", iconsize::S, t.accent))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(if count == 1 { tr("1 Karte wartet") } else { trf("%@ Karten warten", &[&count.to_string()]) }))
             .child(hint_button("cards-now", tr("Lernen"), go))
+    })
+}
+
+/// Unread news from Moodle, one click away; never more than one quiet line.
+fn moodle_hint(lib: &Library, t: &Theme) -> Option<Stateful<Div>> {
+    let count = lib.moodle_unread();
+    let go = |cx: &mut App| super::moodle_page::open_part(super::moodle_page::Part::News, cx);
+    (count > 0).then(|| {
+        hint_banner("moodle-hint", t, go)
+            .child(icon("cloud", iconsize::S, t.accent))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(if count == 1 { tr("1 Neues aus Moodle") } else { trf("%@ Neues aus Moodle", &[&count.to_string()]) }))
+            .child(hint_button("moodle-now", tr("Ansehen"), go))
     })
 }
 

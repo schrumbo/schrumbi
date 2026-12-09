@@ -88,7 +88,7 @@ Dann hat die Seite drei Teile: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) 
 
 - Unter der Abgabe stehen die Kommentare; {ui:Kommentar schreiben …}, {key:return} sendet.
 - Feedbackdateien holt {ui:Laden} in den Abgabeordner, danach {ui:Öffnen}.
-- Eine Note bietet Schrumbi einmal für deine Leistungen an: {ui:Übernehmen} oder ×. Ohne Klick ändert sich nichts.
+- Hat ein Fach noch keine Note, bietet Schrumbi die erste Note aus seinem Kurs einmal für deine Leistungen an: {ui:Übernehmen} oder ×. Ohne Klick ändert sich nichts.
 
 ## Neues
 

@@ -56,7 +56,7 @@ fn every_state_of_an_assignment_is_told_apart() {
     assert_eq!(sheet.files.as_ref().unwrap().types, vec![".pdf".to_string()]);
     assert!(sheet.statement.contains("selbstständig"));
     let team = named(&s, "Projektbericht");
-    assert!(s.status[&team.id].group && s.status[&team.id].waiting_for == 2);
+    assert!(s.status[&team.id].group && s.status[&team.id].waiting_for() == 2);
     let graded = &s.status[&named(&s, "Übungsblatt 2").id];
     let fb = graded.feedback.as_ref().unwrap();
     assert_eq!(fb.grade, "1,7");
@@ -81,14 +81,42 @@ fn a_submission_is_saved_handed_in_and_read_back() {
     let status = c.save(&task, &[Pick::Local(file.clone())], "", &cancel, &|_, _, _| {}).unwrap();
     assert_eq!(status.stage, Stage::Draft);
     assert_eq!(status.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["Blatt5.pdf"]);
-    assert!(matches!(c.submit(&task, false), Err(Error::Moodle(m)) if m.contains("Erklärung")));
-    let done = c.submit(&task, true).unwrap();
+    assert!(matches!(c.submit(&task, false, 42), Err(Error::Moodle(m)) if m.contains("Erklärung")));
+    let done = c.submit(&task, true, 42).unwrap();
     assert_eq!(done.stage, Stage::Submitted);
     let again = look(&c, &s);
     assert_eq!(named(&again, "Übungsblatt 5").phase(again.status.get(&task.id), now()), Phase::Submitted);
     assert!(again.news.iter().any(|n| n.kind == Some(Kind::Comment) && n.task == task.id), "{:?}", again.news);
     assert!(again.news.iter().any(|n| n.kind == Some(Kind::Moodle) && n.task == task.id));
     assert_eq!(std::fs::read(&file).unwrap(), b"%PDF-1.4 Abgabe", "the chosen file stays as it is");
+}
+
+#[test]
+fn a_group_part_counts_once_moodle_no_longer_waits_for_me() {
+    let c = client(Spec::default());
+    let s = look(&c, &Snapshot::default());
+    let task = named(&s, "Projektbericht").clone();
+    assert_eq!(task.phase(s.status.get(&task.id), now()), Phase::Open);
+    let file = scratch("team").join("Bericht.pdf");
+    std::fs::write(&file, b"%PDF team").unwrap();
+    c.save(&task, &[Pick::Local(file)], "", &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+    let done = c.submit(&task, true, 42).unwrap();
+    assert!(done.handed_in && done.stage == Stage::Draft && done.waiting_for() == 1);
+    assert_eq!(task.phase(Some(&done), now()), Phase::Submitted);
+    let again = look(&c, &s);
+    assert_eq!(named(&again, "Projektbericht").phase(again.status.get(&task.id), now()), Phase::Submitted);
+}
+
+#[test]
+fn names_moodle_cleans_up_still_count_as_sent() {
+    let c = client(Spec::default());
+    let s = look(&c, &Snapshot::default());
+    let task = named(&s, "Übungsblatt 5").clone();
+    let file = scratch("names").join("Blatt 3&4 'final'.pdf");
+    std::fs::write(&file, b"%PDF names").unwrap();
+    let status = c.save(&task, &[Pick::Local(file)], "", &AtomicBool::new(false), &|_, _, _| {}).unwrap();
+    assert_eq!(status.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["Blatt 34 final.pdf"]);
+    assert_eq!(moodle_file_name("Lo\u{308}sung.pdf"), "Lösung.pdf");
 }
 
 #[test]
@@ -237,7 +265,7 @@ fn limits_are_checked_before_anything_is_sent() {
     std::fs::write(&word, b"x").unwrap();
     let task = Task { files: Some(FileRules { max_count: 2, max_bytes: 1000, types: vec![".pdf".into()], unknown_types: false }), ..Default::default() };
     assert!(check(&task, &[Pick::Local(small.clone())], "").is_empty());
-    let problems = check(&task, &[Pick::Local(small.clone()), Pick::Local(big.clone()), Pick::Local(word.clone())], "");
+    let problems = check(&task, &[Pick::Local(small.clone()), Pick::Local(big), Pick::Local(word)], "");
     assert!(problems.contains(&Misfit::TooMany(2)));
     assert!(problems.contains(&Misfit::TooBig("gross.pdf".into())));
     assert!(problems.contains(&Misfit::WrongType("text.docx".into())));
@@ -276,15 +304,17 @@ fn likely_files_come_first() {
 
 #[test]
 fn moodle_html_becomes_plain_text() {
-    assert_eq!(plain("<p>Hallo &amp; <b>willkommen</b></p><p>Zeile&nbsp;2<br>Zeile 3</p><ul><li>A</li><li>B</li></ul>"), "Hallo & willkommen\n\nZeile 2\nZeile 3\n\n• A\n• B");
-    assert_eq!(plain("&#252;ber &#x00e4;"), "über ä");
-    assert_eq!(plain("<script>alert(1)</script>Text"), "Text");
+    assert_eq!(super::assign::html_text("<p>Hallo &amp; <b>willkommen</b></p><p>Zeile&nbsp;2<br>Zeile 3</p><ul><li>A</li><li>B</li></ul>"), "Hallo & willkommen\n\nZeile 2\nZeile 3\n\n• A\n• B");
+    assert_eq!(super::assign::html_text("&#252;ber &#x00e4;"), "über ä");
+    assert_eq!(super::assign::html_text("<script>alert(1)</script>Text"), "Text");
     assert_eq!(text_html("a < b\nc\n\nd"), "<p>a &lt; b<br>c</p><p>d</p>");
 }
 
 #[test]
 fn drafts_survive_a_restart_and_belong_to_one_site() {
-    let path = scratch("drafts").join("moodle-entwuerfe.json");
+    assert_ne!(drafts_name("https://a"), drafts_name("https://b"));
+    assert_eq!(drafts_name("https://a"), drafts_name("https://a"));
+    let path = scratch("drafts").join(drafts_name("https://a"));
     let mut d = Drafts { site: "https://a".into(), ..Default::default() };
     d.items.insert(7, Draft { picks: vec![Pick::Local("/x/Blatt.pdf".into())], text: "Entwurf".into(), touched: true, at: 1 });
     save_json_at(&path, &d).unwrap();
@@ -298,7 +328,7 @@ fn drafts_survive_a_restart_and_belong_to_one_site() {
 #[test]
 fn news_comes_once_and_keeps_its_read_state() {
     let t = Task { id: 1, cmid: 11, name: "Blatt".into(), due: 100, ..Default::default() };
-    let old = Snapshot { fetched: 1, tasks: vec![t.clone()], ..Default::default() };
+    let old = Snapshot { fetched: 1, tasks: vec![t], ..Default::default() };
     let mut new = old.clone();
     new.tasks[0].due = 200;
     new.tasks.push(Task { id: 2, name: "Neu".into(), ..Default::default() });
@@ -329,7 +359,7 @@ fn a_near_due_date_is_announced_once() {
 #[test]
 fn upload_errors_never_carry_the_key() {
     let c = client(Spec::default());
-    let wrong = Client::with_route(c.site.clone(), "geheimer-schluessel-123".into(), None);
+    let wrong = Client::with_route(c.site, "geheimer-schluessel-123".into(), None);
     let dir = scratch("key");
     let file = dir.join("a.pdf");
     std::fs::write(&file, b"x").unwrap();

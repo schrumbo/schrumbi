@@ -88,7 +88,7 @@ Then the page has three parts: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) 
 
 - Comments are below the submission; {ui:Kommentar schreiben …}, {key:return} sends.
 - {ui:Laden} puts feedback files into the submission folder, then {ui:Öffnen}.
-- Schrumbi offers a grade once for your record: {ui:Übernehmen} or ×. Nothing changes without a click.
+- When a module has no grade yet, Schrumbi offers the first grade from its course once for your record: {ui:Übernehmen} or ×. Nothing changes without a click.
 
 ## News
 

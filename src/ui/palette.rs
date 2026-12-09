@@ -83,10 +83,12 @@ fn commands(cx: &App) -> Vec<Command> {
             let closed = l.status(&a).is_closed();
             let (target, label) = if a.upload { (Status::Uploaded, tr("Hochgeladen")) } else { (Status::Done, tr("Erledigt")) };
             let toggle = id.clone();
-            add(&current, trf("%@: %@", &[&a.title, &if closed { tr("Automatisch erkennen") } else { label }]), "circle-check", None, Run::Call(Rc::new(move |cx| {
-                let status = if closed { None } else { Some(target) };
-                act(cx, |l| l.set_status(status, &toggle, true));
-            })));
+            if !l.is_moodle(&a.id) {
+                add(&current, trf("%@: %@", &[&a.title, &if closed { tr("Automatisch erkennen") } else { label }]), "circle-check", None, Run::Call(Rc::new(move |cx| {
+                    let status = if closed { None } else { Some(target) };
+                    act(cx, |l| l.set_status(status, &toggle, true));
+                })));
+            }
             if !a.is_manual() && !l.is_moodle(&a.id) {
                 let move_id = id.clone();
                 add(&current, trf("%@: %@", &[&a.title, &tr("Termin verschieben…")]), "calendar-clock", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.reschedule_id = Some(move_id.clone())))));

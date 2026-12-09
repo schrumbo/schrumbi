@@ -449,7 +449,7 @@ impl ShortcutAction {
                 Self::ToggleFullscreen => return Some(s("f11", false, false, false, false)),
                 Self::ToggleInspector => return Some(s("i", true, true, false, false)),
                 Self::JoinLines => return Some(s("j", true, false, false, false)),
-                Self::GoMoodleNews => return Some(s("u", true, true, false, false)),
+                Self::GoMoodleNews => return Some(s("y", true, true, false, false)),
                 _ => {}
             }
         }

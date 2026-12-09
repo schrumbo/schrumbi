@@ -5,10 +5,10 @@ use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::motion::Soft;
+use super::motion::{Soft, spinner};
 use super::moodle_tasks;
 use super::state;
-use super::theme::{Theme, control, font, iconsize, moodle as metrics, radius, space};
+use super::theme::{Theme, control, font, iconsize, moodle as metrics, radius, space, tint};
 use super::widgets::*;
 use crate::core::i18n::tr;
 use crate::core::shortcuts::ShortcutAction;
@@ -101,8 +101,8 @@ impl NewsView {
             .px(px(space::S))
             .py(px(space::S))
             .rounded(px(radius::CONTROL))
-            .when(selected, |d| d.bg(t.selection))
-            .soft(t.ink.opacity(0.05), radius::CONTROL)
+            .when(selected, |d| d.bg(t.accent.opacity(tint::SELECTED)))
+            .soft(t.ink.opacity(tint::HOVER_ROW), radius::CONTROL)
             .cursor_pointer()
             .key_nav()
             .on_click(move |_, _, cx| open(&news, cx))
@@ -142,10 +142,10 @@ impl NewsView {
                         .items_center()
                         .justify_center()
                         .rounded(px(radius::INNER))
-                        .invisible()
-                        .group_hover("neues-row", Styled::visible)
-                        .soft(t.ink.opacity(0.08), radius::INNER)
+                        .when(!selected, |d| d.invisible().group_hover("neues-row", Styled::visible))
+                        .soft(t.ink.opacity(tint::HOVER), radius::INNER)
                         .cursor_pointer()
+                        .key_nav()
                         .tooltip(tip(tr("Gelesen")))
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
@@ -164,7 +164,7 @@ fn kind_word(kind: Kind) -> String {
         Kind::Feedback => tr("Feedback"),
         Kind::Grade => tr("Neue Note"),
         Kind::NewTask => tr("Neue Aufgabe"),
-        Kind::Changed => tr("Neue Frist"),
+        Kind::Changed => tr("Frist geändert"),
         Kind::DueSoon => tr("Bald fällig"),
         Kind::Moodle => tr("Moodle"),
     }
@@ -178,7 +178,14 @@ impl Render for NewsView {
         let list = shown(&snapshot, now);
         let root = div().id("neues").track_focus(&self.focus).key_context("MoodleNews").size_full().flex().flex_col().on_key_down(cx.listener(Self::on_key));
         if list.is_empty() {
-            return root.child(unavailable("inbox", tr("Nichts Neues"), tr("Kommentare, Feedback und Noten aus Moodle erscheinen hier."), &t));
+            let (checking, problem) = moodle_tasks::read(cx, |t| (t.checking, t.problem.clone()));
+            let check = |id: &'static str, label: String| div().pt(px(space::S)).child(Button::new(id).small().label(label).on_click(|_, _, cx| moodle_tasks::check(true, cx)));
+            let body = match problem {
+                _ if checking && snapshot.fetched == 0 => div().size_full().flex().items_center().justify_center().child(spinner(iconsize::L, t.secondary)),
+                Some(e) if snapshot.fetched == 0 => unavailable("cloud-off", tr("Noch nicht geladen"), e.message(), &t).child(check("neues-retry", tr("Erneut versuchen"))),
+                _ => unavailable("inbox", tr("Nichts Neues"), tr("Kommentare, Feedback und Noten aus Moodle erscheinen hier."), &t).child(check("neues-check", tr("Jetzt prüfen"))),
+            };
+            return root.child(body);
         }
         let lib = state::lib(cx).read(cx);
         let unread = list.iter().filter(|n| !n.read).count();

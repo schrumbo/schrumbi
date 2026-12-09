@@ -210,6 +210,8 @@ pub mod tint {
     pub const DROP_ZONE: f32 = 0.08;
     /// The ink wash under a quiet box of text inside a sheet.
     pub const QUIET_BOX: f32 = 0.04;
+    /// The accent wash under a comment the user wrote.
+    pub const MINE: f32 = 0.08;
 }
 
 /// Pins, note badges, the note popover and the pen controls over a PDF page.

@@ -200,7 +200,11 @@ pub fn status_toggle(a: &Assignment, lib: &Library, size: f32, t: &Theme) -> Sta
         .on_click(move |e, _, cx| {
             cx.stop_propagation();
             if e.click_count() < 2 {
-                act(cx, |l| l.toggle_done(&id));
+                if state::read(cx, |l| l.is_moodle(&id)) {
+                    super::upload::begin(&id, cx);
+                } else {
+                    act(cx, |l| l.toggle_done(&id));
+                }
             }
         })
 }
@@ -230,15 +234,17 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
         let id2 = id.to_string();
         menu = menu.item(item(tr("Hochladen…"), "file-up", Box::new(move |cx| super::upload::begin(&id2, cx)))).separator();
     }
-    menu = if a.upload { menu.item(item(tr("Hochgeladen"), "circle-check", set(Some(Status::Uploaded)))) } else { menu.item(item(tr("Erledigt"), "circle-check", set(Some(Status::Done)))) };
-    if a.kind == Kind::Submission {
-        menu = menu.item(item(tr("In Arbeit"), "circle-dot", set(Some(Status::InProgress))));
+    if !moodle {
+        menu = if a.upload { menu.item(item(tr("Hochgeladen"), "circle-check", set(Some(Status::Uploaded)))) } else { menu.item(item(tr("Erledigt"), "circle-check", set(Some(Status::Done)))) };
+        if a.kind == Kind::Submission {
+            menu = menu.item(item(tr("In Arbeit"), "circle-dot", set(Some(Status::InProgress))));
+        }
+        menu = menu.item(item(tr("Entfällt"), "circle-minus", set(Some(Status::Skipped))));
+        if e.is_override {
+            menu = menu.separator().item(item(tr("Automatisch erkennen"), "undo-2", set(None)));
+        }
+        menu = menu.separator();
     }
-    menu = menu.item(item(tr("Entfällt"), "circle-minus", set(Some(Status::Skipped))));
-    if e.is_override {
-        menu = menu.separator().item(item(tr("Automatisch erkennen"), "undo-2", set(None)));
-    }
-    menu = menu.separator();
     if !a.is_manual() && !moodle {
         let id2 = id.to_string();
         menu = menu.item(item(tr("Termin verschieben…"), "calendar-clock", Box::new(move |cx| act(cx, |l| l.reschedule_id = Some(id2.clone())))));
@@ -248,7 +254,7 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
         let folder = a.folder.ancestors().find(|p| p.is_dir()).map(Path::to_path_buf).unwrap_or_else(|| a.folder.clone());
         menu = menu
             .item(item(tr("Neue Notiz"), "square-pen", Box::new(move |cx| new_assignment_note(&id3, cx))))
-            .item(item(tr("Datei zuordnen…"), "link", Box::new(move |cx| act(cx, |l| l.link_pick = Some(id2.clone())))))
+            .when(!moodle, |m| m.item(item(tr("Datei zuordnen…"), "link", Box::new(move |cx| act(cx, |l| l.link_pick = Some(id2.clone()))))))
             .item(item(tr("Abgabeordner öffnen"), "folder", Box::new(move |_| library::open_path(&folder))));
         for rename in super::convention_rename::named_menu_items(&e.files, cx) {
             menu = menu.item(rename);

@@ -24,8 +24,8 @@ fn event_of(manual: &ManualAssignment, site: &Site) -> Option<i64> {
 }
 
 /// The imported calendar entry that stands for `task`: by its event, else by module and the same time.
-fn calendar_entry<'a>(task: &Task, snapshot: &Snapshot, site: &Site, manual: &'a [ManualAssignment], module: Option<&str>, due: i64) -> Option<&'a ManualAssignment> {
-    let imported = || manual.iter().filter(|m| m.external_id.is_some() && m.kind == Kind::Submission);
+fn calendar_entry<'a>(task: &Task, snapshot: &Snapshot, site: &Site, manual: &'a [ManualAssignment], module: Option<&str>, due: i64, taken: &HashMap<String, i64>) -> Option<&'a ManualAssignment> {
+    let imported = || manual.iter().filter(|m| m.external_id.is_some() && m.kind == Kind::Submission && !taken.contains_key(&format!("manual.{}", m.id)));
     imported()
         .find(|m| event_of(m, site).and_then(|e| snapshot.events.get(&e)) == Some(&task.id))
         .or_else(|| imported().find(|m| module.is_some_and(|id| m.module == id) && (m.due.timestamp() - due).abs() <= 60))
@@ -43,12 +43,9 @@ pub fn merge(planned: &mut Vec<Assignment>, snapshot: &Snapshot, config: &StudyC
             continue;
         }
         let mapped = module_for(config, &site, task.course, semester).map(|m| m.id.clone());
-        let entry = calendar_entry(task, snapshot, &site, manual, mapped.as_deref(), task.due);
+        let entry = calendar_entry(task, snapshot, &site, manual, mapped.as_deref(), task.due, &owned);
         let Some(module) = mapped.as_deref().or_else(|| entry.map(|m| m.module.as_str())).and_then(|id| config.module(id)) else { continue };
         let id = entry.map_or_else(|| id_of(task.cmid), |m| format!("manual.{}", m.id));
-        if owned.contains_key(&id) {
-            continue;
-        }
         planned.retain(|a| a.id != id);
         let Some(due) = Local.timestamp_opt(due, 0).single() else { continue };
         let week = config.semester(&module.semester).and_then(|s| lecture_weeks(s).into_iter().rev().find(|w| w.monday <= day::local_date(due)));
@@ -155,6 +152,17 @@ mod tests {
         assert_eq!(owned["manual.b"], 1, "same module and time");
         assert!(!owned.contains_key("manual.c"), "a different day is another deadline");
         assert_eq!(planned.iter().find(|a| a.id == "manual.b").unwrap().title, "Blatt 1");
+    }
+
+    #[test]
+    fn two_tasks_at_the_same_time_take_one_entry_each() {
+        let s = snapshot(vec![task(1, 5, DUE), task(2, 5, DUE)]);
+        let manual = vec![imported("a", "ana", DUE, "1@woanders.de"), imported("b", "ana", DUE, "2@woanders.de")];
+        let mut planned: Vec<Assignment> = manual.iter().map(|m| Assignment { id: format!("manual.{}", m.id), module_id: m.module.clone(), ..sample() }).collect();
+        let owned = merge(&mut planned, &s, &config(), &manual, Path::new("/r"), Some("s"));
+        assert_eq!(planned.len(), 2);
+        assert_eq!(owned.len(), 2);
+        assert!(owned.contains_key("manual.a") && owned.contains_key("manual.b"));
     }
 
     #[test]

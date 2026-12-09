@@ -22,6 +22,7 @@ struct Sub {
     feedback_files: Vec<(String, Vec<u8>)>,
     comments: Vec<(i64, i64, String, i64)>,
     waiting: usize,
+    me_done: bool,
 }
 
 struct Def {
@@ -97,7 +98,7 @@ impl State {
                         ..Default::default()
                     }),
                 ),
-                4 => (Def { name: format!("Projektbericht{suffix}"), due: now + 10 * DAY, team: true, online: Some(0), files: Some((5, 20 << 20, "document")), ..base }, Some(Sub { status: "new", waiting: 2, ..Default::default() })),
+                4 => (Def { name: format!("Projektbericht{suffix}"), due: now + 10 * DAY, team: true, online: Some(0), files: Some((5, 20 << 20, "document")), ..base }, Some(Sub { status: "new", waiting: 1, ..Default::default() })),
                 5 => (Def { name: format!("Essay{suffix}"), due: now + 5 * DAY, files: None, online: Some(300), extension: now + 7 * DAY, ..base }, None),
                 6 => (Def { name: format!("Altes Blatt{suffix}"), due: now - 20 * DAY, cutoff: now - 18 * DAY, ..base }, None),
                 7 => (Def { name: format!("Referat{suffix}"), due: now + 14 * DAY, files: None, offline: true, ..base }, None),
@@ -108,7 +109,7 @@ impl State {
             }
             defs.push(def);
         }
-        let first = defs.iter().find(|d| d.id % 9 == 3).map(|d| d.cmid).unwrap_or(0);
+        let first = defs.iter().find(|d| d.id % 9 == 3).map_or(0, |d| d.cmid);
         let notices = if total == 0 {
             Vec::new()
         } else {
@@ -167,7 +168,7 @@ fn assignment_json(d: &Def) -> Value {
 
 fn status_json(state: &State, d: &Def, base: &str) -> Value {
     let now = chrono::Utc::now().timestamp();
-    let sub = state.subs.get(&d.id).cloned().unwrap_or(Sub { status: "new", ..Default::default() });
+    let sub = state.subs.get(&d.id).cloned().unwrap_or_else(|| Sub { status: "new", ..Default::default() });
     let past_cutoff = d.cutoff > 0 && now > d.cutoff.max(d.extension);
     let open = d.opens <= now && !past_cutoff && !d.offline;
     let can_edit = open && sub.status != "submitted" && !sub.graded;
@@ -186,7 +187,8 @@ fn status_json(state: &State, d: &Def, base: &str) -> Value {
     if d.team {
         last["teamsubmission"] = submission;
         last["submissiongroup"] = json!(5);
-        last["submissiongroupmemberswhoneedtosubmit"] = json!((0..sub.waiting).map(|i| 43 + i as i64).collect::<Vec<_>>());
+        let me = (!sub.me_done).then_some(42_i64);
+        last["submissiongroupmemberswhoneedtosubmit"] = json!(me.into_iter().chain((0..sub.waiting).map(|i| 43 + i as i64)).collect::<Vec<_>>());
     } else {
         last["submission"] = submission;
     }
@@ -285,8 +287,8 @@ pub(crate) fn function(name: &str, params: &HashMap<String, String>, spec: &Spec
                 return Some(json!([{ "item": "assign", "itemid": id, "warningcode": "submissionempty", "message": "Die Abgabe ist leer." }]));
             };
             if team && sub.waiting > 0 {
-                sub.waiting -= 1;
-                sub.status = if sub.waiting == 0 { "submitted" } else { "draft" };
+                sub.me_done = true;
+                sub.status = "draft";
             } else {
                 sub.status = "submitted";
             }
@@ -362,6 +364,7 @@ pub(crate) fn upload(params: &HashMap<String, String>, files: Vec<(String, Vec<u
         return json!({ "error": "Die Datei konnte nicht gespeichert werden.", "errorcode": "upload_error_partial" });
     }
     let Some((name, bytes)) = files.into_iter().next() else { return json!({ "error": "Keine Datei", "errorcode": "nofile" }) };
+    let name: String = name.chars().filter(|c| !c.is_control() && !"&<>\"`|':\\/".contains(*c)).collect();
     let mut item: i64 = params.get("itemid").and_then(|v| v.parse().ok()).unwrap_or(0);
     if item <= 0 {
         state.next_item += 1;
@@ -386,8 +389,10 @@ pub(crate) fn file(path: &str, state: &State) -> Option<Vec<u8>> {
     }
 }
 
+type Files = Vec<(String, Vec<u8>)>;
+
 /// The parts of a `multipart/form-data` body: fields and files.
-pub(crate) fn multipart(body: &[u8], content_type: &str) -> (HashMap<String, String>, Vec<(String, Vec<u8>)>) {
+pub(crate) fn multipart(body: &[u8], content_type: &str) -> (HashMap<String, String>, Files) {
     let mut fields = HashMap::new();
     let mut files = Vec::new();
     let Some(boundary) = content_type.split(';').find_map(|p| p.trim().strip_prefix("boundary=")) else { return (fields, files) };

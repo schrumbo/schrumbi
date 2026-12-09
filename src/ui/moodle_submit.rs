@@ -49,6 +49,7 @@ impl Render for DraggedPick {
 /// An upload running for one assignment.
 struct Sending {
     task: i64,
+    hand_in: bool,
     cancel: Arc<AtomicBool>,
     file: Arc<AtomicUsize>,
     sent: Arc<AtomicU64>,
@@ -59,7 +60,8 @@ struct Sending {
 #[derive(Clone, PartialEq)]
 enum Problem {
     Save(String),
-    Cancelled,
+    /// Stopped by the user; whether a draft already reached Moodle, and whether it was meant to be handed in.
+    Cancelled { stored: bool, hand_in: bool },
     Other(String),
 }
 
@@ -93,7 +95,8 @@ pub struct SubmitView {
     text_open: HashSet<i64>,
     comment: Entity<TextareaState>,
     pending_text: Option<String>,
-    clear_comment: bool,
+    pending_comment: Option<String>,
+    comments_typed: HashMap<i64, String>,
     sending: Option<Sending>,
     busy: Option<(i64, &'static str)>,
     problem: Option<(i64, Problem)>,
@@ -112,10 +115,12 @@ thread_local! {
 }
 
 /// Runs `f` on the assignments view, if it exists.
-pub fn with_view(cx: &mut App, f: impl FnOnce(&mut SubmitView, &mut Window, &mut Context<SubmitView>)) {
-    let Some(view) = VIEW.with(|v| v.borrow().as_ref().and_then(WeakEntity::upgrade)) else { return };
-    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
-    let _ = window.update(cx, |_, window, cx| view.update(cx, |v, cx| f(v, window, cx)));
+pub fn with_view(cx: &mut App, f: impl FnOnce(&mut SubmitView, &mut Window, &mut Context<SubmitView>) + 'static) {
+    cx.defer(move |cx| {
+        let Some(view) = VIEW.with(|v| v.borrow().as_ref().and_then(WeakEntity::upgrade)) else { return };
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+        let _ = window.update(cx, |_, window, cx| view.update(cx, |v, cx| f(v, window, cx)));
+    });
 }
 
 /// Opens the Moodle page on one assignment, e.g. from "Abgeben" on a deadline.
@@ -195,6 +200,8 @@ fn client() -> Result<Client, Error> {
     Ok(Client::new(site, account.token))
 }
 
+const STALE_AFTER: i64 = 14 * 86400;
+
 fn items(snapshot: &Snapshot, now: i64) -> Vec<Item> {
     let week = now + 7 * 86400;
     let mut out: Vec<Item> = snapshot
@@ -205,7 +212,8 @@ fn items(snapshot: &Snapshot, now: i64) -> Vec<Item> {
             let phase = t.phase(status, now);
             let late = t.late(status, now);
             let due = t.due_for(status);
-            let finished = matches!(phase, Phase::Submitted | Phase::Graded | Phase::Closed) || (phase == Phase::Offline && due > 0 && due < now);
+            let long_ago = due > 0 && due < now - STALE_AFTER;
+            let finished = matches!(phase, Phase::Submitted | Phase::Graded | Phase::Closed) || (phase == Phase::Offline && due > 0 && due < now) || (late && long_ago);
             let group = if finished {
                 Group::Done
             } else if late || (due > 0 && due <= week) {
@@ -253,7 +261,8 @@ impl SubmitView {
             text_open: HashSet::new(),
             comment,
             pending_text: None,
-            clear_comment: false,
+            pending_comment: None,
+            comments_typed: HashMap::new(),
             sending: None,
             busy: None,
             problem: None,
@@ -328,10 +337,18 @@ impl SubmitView {
 
     fn select(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
         if self.selected != id {
+            if let Some(old) = self.selected {
+                let typed = self.comment.read(cx).value().to_string();
+                if typed.trim().is_empty() {
+                    self.comments_typed.remove(&old);
+                } else {
+                    self.comments_typed.insert(old, typed);
+                }
+            }
             self.selected = id;
             self.statement_open = false;
             self.load_text(cx);
-            self.clear_comment = true;
+            self.pending_comment = Some(id.and_then(|i| self.comments_typed.remove(&i)).unwrap_or_default());
         }
         cx.notify();
     }
@@ -491,9 +508,11 @@ impl SubmitView {
         let sizes: Vec<u64> = picks.iter().map(Pick::size).collect();
         let (cancel, file, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
         let (stop, at, bytes) = (cancel.clone(), file.clone(), sent.clone());
-        self.sending = Some(Sending { task: id, cancel, file, sent, sizes, finishing: false });
+        self.sending = Some(Sending { task: id, hand_in, cancel, file, sent, sizes, finishing: false });
         self.problem = None;
         let user = snapshot.user;
+        let stored = Arc::new(AtomicBool::new(false));
+        let reached = stored.clone();
         let job = cx.background_spawn(async move {
             let client = client()?;
             let mut status = None;
@@ -503,10 +522,11 @@ impl SubmitView {
                     bytes.store(s, Ordering::Relaxed);
                 };
                 status = Some(client.save(&task, &picks, &text, &stop, &progress)?);
+                reached.store(true, Ordering::Relaxed);
             }
             let saved = status.as_ref().is_some_and(|s| s.stage == Stage::Submitted);
             if hand_in && !saved {
-                status = Some(client.submit(&task, accept)?);
+                status = Some(client.submit(&task, accept, user)?);
             }
             let status = match status {
                 Some(s) => s,
@@ -532,20 +552,22 @@ impl SubmitView {
         cx.spawn(async move |v, cx| {
             let result = job.await;
             drop(ticker);
-            let _ = v.update(cx, |v, cx| v.sent(id, hand_in, result, cx));
+            let stored = stored.load(Ordering::Relaxed);
+            let _ = v.update(cx, |v, cx| v.sent(id, hand_in, stored, result, cx));
         })
         .detach();
         cx.notify();
     }
 
-    fn sent(&mut self, id: i64, hand_in: bool, result: Result<(assign::Status, Option<Vec<Comment>>), Error>, cx: &mut Context<Self>) {
+    fn sent(&mut self, id: i64, hand_in: bool, stored: bool, result: Result<(assign::Status, Option<Vec<Comment>>), Error>, cx: &mut Context<Self>) {
         let cancelled = self.sending.take().is_some_and(|s| s.cancel.load(Ordering::Relaxed));
         let name = self.snapshot(cx).task(id).map(|t| t.name.clone()).unwrap_or_default();
         match result {
             Ok((status, comments)) => {
                 let mut snapshot = (*self.snapshot(cx)).clone();
-                let waiting = status.waiting_for;
+                let waiting = status.waiting_for();
                 let submitted = status.stage == Stage::Submitted;
+                let handed_in = status.handed_in;
                 snapshot.status.insert(id, status);
                 if let Some(c) = comments {
                     snapshot.comments.insert(id, c);
@@ -559,15 +581,15 @@ impl SubmitView {
                 self.load_text(cx);
                 let message = if hand_in && submitted {
                     trf("„%@“ ist abgegeben · von Moodle bestätigt", &[&name])
-                } else if hand_in && waiting > 0 {
+                } else if hand_in && handed_in && waiting > 0 {
                     trf("„%@“ ist abgegeben · Moodle wartet noch auf deine Gruppe", &[&name])
                 } else {
                     trf("Entwurf von „%@“ liegt in Moodle", &[&name])
                 };
                 act(cx, |l| l.notify(message, "circle-check", None, None));
             }
-            Err(_) if cancelled => self.problem = Some((id, Problem::Cancelled)),
-            Err(Error::Cancelled) => self.problem = Some((id, Problem::Cancelled)),
+            Err(_) if cancelled => self.problem = Some((id, Problem::Cancelled { stored, hand_in })),
+            Err(Error::Cancelled) => self.problem = Some((id, Problem::Cancelled { stored, hand_in })),
             Err(e) => {
                 if e.needs_login() {
                     moodle_tasks::check(false, cx);
@@ -644,7 +666,10 @@ impl SubmitView {
                         let mut snapshot = (*v.snapshot(cx)).clone();
                         snapshot.comments.insert(id, thread);
                         moodle_tasks::put(snapshot, cx);
-                        v.clear_comment = true;
+                        v.comments_typed.remove(&id);
+                        if v.selected == Some(id) {
+                            v.pending_comment = Some(String::new());
+                        }
                     }
                     Err(e) => v.problem = Some((id, Problem::Other(e.message()))),
                 }
@@ -802,7 +827,7 @@ impl SubmitView {
                 let label = match item.group {
                     Group::Week => tr("Diese Woche"),
                     Group::Later => tr("Später"),
-                    Group::Done => trf("Erledigt (%@)", &[&done.to_string()]),
+                    Group::Done => trf("Vorbei (%@)", &[&done.to_string()]),
                 };
                 let header = div().px(px(space::L)).pt(px(space::L)).pb(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(t.secondary).child(label);
                 if item.group == Group::Done {
@@ -815,7 +840,7 @@ impl SubmitView {
                             .gap(px(space::XS))
                             .cursor_pointer()
                             .key_nav()
-                            .soft(t.ink.opacity(0.04), 0.)
+                            .soft(t.ink.opacity(tint::QUIET_BOX), 0.)
                             .on_click(cx.listener(|v, _, _, cx| {
                                 v.done_open = !v.done_open;
                                 cx.notify();
@@ -835,7 +860,8 @@ impl SubmitView {
             col = col.child(self.row(task, item, place, color, snapshot, t, cx));
         }
         if all.is_empty() {
-            return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t)).into_any_element();
+            let again = Button::new("abgaben-check").small().label(tr("Jetzt prüfen")).on_click(|_, _, cx| moodle_tasks::check(true, cx));
+            return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t).child(div().pt(px(space::S)).child(again))).into_any_element();
         }
         div().id("abgaben-list").size_full().overflow_y_scroll().child(col).into_any_element()
     }
@@ -877,8 +903,8 @@ impl SubmitView {
             .px(px(space::S))
             .py(px(space::S))
             .rounded(px(radius::CONTROL))
-            .when(selected, |d| d.bg(t.selection))
-            .soft(t.ink.opacity(0.05), radius::CONTROL)
+            .when(selected, |d| d.bg(t.accent.opacity(tint::SELECTED)))
+            .soft(t.ink.opacity(tint::HOVER_ROW), radius::CONTROL)
             .cursor_pointer()
             .key_nav()
             .on_click(cx.listener(move |v, _, window, cx| {
@@ -966,7 +992,7 @@ impl SubmitView {
                     .text_size(px(font::CALLOUT))
                     .text_color(t.secondary)
                     .rounded(px(radius::INNER))
-                    .soft(t.ink.opacity(0.05), radius::INNER)
+                    .soft(t.ink.opacity(tint::HOVER_ROW), radius::INNER)
                     .cursor_pointer()
                     .key_nav()
                     .on_click(cx.listener(|v, _, _, cx| {
@@ -980,7 +1006,7 @@ impl SubmitView {
                 let mut intro = div().pl(px(space::L)).flex().flex_col().gap(px(space::S)).text_size(px(font::CALLOUT)).child(div().child(task.intro.clone()));
                 for (i, f) in task.attachments.iter().enumerate() {
                     let file = f.clone();
-                    intro = intro.child(file_line(("abgabe-att", i), &f.name, f.size, t).on_click(cx.listener(move |v, _, _, cx| v.open_remote(id, file.clone(), cx))));
+                    intro = intro.child(file_line(("abgabe-att", i), &f.name, f.size, t).soft(t.ink.opacity(tint::HOVER_ROW), radius::INNER).cursor_pointer().key_nav().on_click(cx.listener(move |v, _, _, cx| v.open_remote(id, file.clone(), cx))));
                 }
                 head = head.child(intro);
             }
@@ -992,13 +1018,18 @@ impl SubmitView {
         }
         if let Some((pid, problem)) = self.problem.clone().filter(|(p, _)| *p == id) {
             let (text, retry) = match problem {
-                Problem::Cancelled => (tr("Das Hochladen ist abgebrochen. In Moodle hat sich nichts geändert."), true),
-                Problem::Save(e) | Problem::Other(e) => (e, false),
+                Problem::Cancelled { stored: false, hand_in } => (tr("Das Hochladen ist abgebrochen. In Moodle hat sich nichts geändert."), Some(hand_in)),
+                Problem::Cancelled { stored: true, hand_in } => (tr("Abgebrochen. Der Entwurf liegt in Moodle, abgegeben ist noch nichts."), Some(hand_in)),
+                Problem::Save(e) | Problem::Other(e) => (e, None),
             };
-            let action = retry.then(|| link_button("abgabe-retry", tr("Noch einmal"), t).on_click(cx.listener(move |v, _, window, cx| {
+            let action = retry.map(|hand_in| link_button("abgabe-retry", tr("Erneut versuchen"), t).on_click(cx.listener(move |v, _, window, cx| {
                 v.problem = None;
                 v.selected = Some(pid);
-                v.ask_submit(window, cx);
+                if hand_in {
+                    v.ask_submit(window, cx);
+                } else {
+                    v.save_draft(cx);
+                }
             })).into_any_element());
             body = body.child(quiet(t, "info", text, action));
         }
@@ -1018,7 +1049,7 @@ impl SubmitView {
             }
             Phase::Submitted if !editable => {
                 let at = status.as_ref().map_or(0, |s| s.modified);
-                let waiting = status.as_ref().map_or(0, |s| s.waiting_for);
+                let waiting = status.as_ref().map_or(0, assign::Status::waiting_for);
                 let mut block = div().flex().flex_col().gap(px(space::XS)).child(section_title(tr("Abgegeben"))).child(caption(trf("%@ · von Moodle bestätigt", &[&when(at)]), t));
                 if waiting > 0 {
                     block = block.child(caption(trf("Moodle wartet noch auf %@ aus deiner Gruppe.", &[&waiting.to_string()]), t));
@@ -1052,8 +1083,8 @@ impl SubmitView {
                 if phase == Phase::Draft && !self.editing.contains(&id) && self.draft(id, cx).is_none() {
                     body = body.child(div().flex().flex_col().gap(px(space::XXS)).child(section_title(tr("Entwurf in Moodle"))).child(caption(tr("Noch nicht abgegeben."), t)));
                 }
-                if status.as_ref().is_some_and(|s| s.waiting_for > 0) {
-                    body = body.child(caption(trf("Moodle wartet noch auf %@ aus deiner Gruppe.", &[&status.as_ref().map_or(0, |s| s.waiting_for).to_string()]), t));
+                if status.as_ref().is_some_and(|s| s.waiting_for() > 0) {
+                    body = body.child(caption(trf("Moodle wartet noch auf %@ aus deiner Gruppe.", &[&status.as_ref().map_or(0, assign::Status::waiting_for).to_string()]), t));
                 }
                 body = body.child(self.editor(&task, status.as_ref(), deadline.as_ref().map(|a| a.id.clone()), editable, window, t, cx));
             }
@@ -1107,9 +1138,13 @@ impl SubmitView {
                     .border_1()
                     .border_dashed()
                     .border_color(t.separator)
+                    .when(editable, |d| d.soft(t.ink.opacity(tint::HOVER_ROW), radius::CARD).cursor_pointer().on_click(cx.listener(|v, _, _, cx| v.choose(cx))))
                     .child(icon("file-up", iconsize::L, t.secondary))
                     .child(div().text_color(t.secondary).child(tr("Dateien hierher ziehen")))
-                    .child(Button::new("abgabe-choose").small().label(tr("Dateien wählen …")).tooltip(keyed(&tr("Dateien hinzufügen"), &key_of(ShortcutAction::AddSubmissionFiles))).disabled(!editable).on_click(cx.listener(|v, _, _, cx| v.choose(cx))));
+                    .child(Button::new("abgabe-choose").small().label(tr("Dateien wählen …")).tooltip(keyed(&tr("Dateien hinzufügen"), &key_of(ShortcutAction::AddSubmissionFiles))).disabled(!editable).on_click(cx.listener(|v, _, _, cx| {
+                        cx.stop_propagation();
+                        v.choose(cx);
+                    })));
                 col = col.child(zone);
             } else {
                 let mut list = div().flex().flex_col().rounded(px(radius::CARD)).border_1().border_color(t.separator);
@@ -1147,7 +1182,7 @@ impl SubmitView {
                                 .px(px(space::S))
                                 .py(px(space::XS))
                                 .rounded(px(radius::INNER))
-                                .soft(t.ink.opacity(0.05), radius::INNER)
+                                .soft(t.ink.opacity(tint::HOVER_ROW), radius::INNER)
                                 .cursor_pointer()
                                 .key_nav()
                                 .tooltip(tip(tr("Hinzufügen")))
@@ -1207,7 +1242,7 @@ impl SubmitView {
             .px(px(space::M))
             .py(px(space::S))
             .when(i > 0, |d| d.border_t_1().border_color(t.separator))
-            .soft(t.ink.opacity(0.03), 0.)
+            .soft(t.ink.opacity(tint::HOVER_ROW), 0.)
             .when(editable && total > 1, |d| {
                 d.on_drag(DraggedPick { task: id, index: i, name: name.clone() }, |d, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<DraggedPick>(move |s, _, _, _| s.border_t_2().border_color(accent))
@@ -1265,7 +1300,7 @@ impl SubmitView {
                         .items_center()
                         .justify_center()
                         .rounded(px(radius::INNER))
-                        .soft(t.ink.opacity(0.08), radius::INNER)
+                        .soft(t.ink.opacity(tint::HOVER), radius::INNER)
                         .cursor_pointer()
                         .key_nav()
                         .tooltip(tip(tr("Entfernen")))
@@ -1315,10 +1350,11 @@ impl SubmitView {
             let done: u64 = s.sizes.iter().take(at).sum::<u64>() + s.sent.load(Ordering::Relaxed).min(s.sizes.get(at).copied().unwrap_or(0));
             let percent = (done as f64 / total as f64 * 100.).round() as u64;
             let label = if s.sizes.is_empty() || s.finishing { tr("Moodle bestätigt …") } else { trf("%@ von %@ · %@ %", &[&(at + 1).to_string(), &s.sizes.len().to_string(), &percent.to_string()]) };
+            let busy = if s.hand_in { Button::new("abgabe-submit").primary().small().label(tr("Abgeben")) } else { Button::new("abgabe-draft").small().label(tr("Als Entwurf sichern")) };
             return bar
-                .child(spinner(iconsize::S, t.accent))
                 .child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).text_color(t.secondary).font_features(tabular()).child(label))
-                .child(Button::new("abgabe-cancel").small().label(tr("Abbrechen")).on_click(cx.listener(|v, _, _, cx| v.cancel(cx))))
+                .child(Button::new("abgabe-cancel").ghost().small().label(tr("Abbrechen")).on_click(cx.listener(|v, _, _, cx| v.cancel(cx))))
+                .child(busy.loading(true).disabled(true))
                 .into_any_element();
         }
         let blocked = misfits.iter().find(|m| **m != Misfit::Empty).map(Misfit::message);
@@ -1359,7 +1395,7 @@ impl SubmitView {
             col = col.child(list);
         }
         if !s.text.trim().is_empty() {
-            col = col.child(div().p(px(space::M)).rounded(px(radius::CARD)).bg(t.ink.opacity(0.04)).text_size(px(font::CALLOUT)).child(s.text.clone()));
+            col = col.child(div().p(px(space::M)).rounded(px(radius::CARD)).bg(t.ink.opacity(tint::QUIET_BOX)).text_size(px(font::CALLOUT)).child(s.text.clone()));
         }
         col.into_any_element()
     }
@@ -1375,7 +1411,7 @@ impl SubmitView {
             col = col.child(section_title(tr("Feedback")));
         }
         if !fb.text.trim().is_empty() {
-            col = col.child(div().p(px(space::M)).rounded(px(radius::CARD)).bg(t.ink.opacity(0.04)).text_size(px(font::CALLOUT)).child(fb.text.clone()));
+            col = col.child(div().p(px(space::M)).rounded(px(radius::CARD)).bg(t.ink.opacity(tint::QUIET_BOX)).text_size(px(font::CALLOUT)).child(fb.text.clone()));
         }
         for (i, f) in fb.files.iter().enumerate() {
             let file = f.clone();
@@ -1391,10 +1427,11 @@ impl SubmitView {
             col = col.child(file_line(("abgabe-fb", i), &f.name, f.size, t).rounded(px(radius::INNER)).border_1().border_color(t.separator).child(action));
         }
         let grade = fb.grade.trim().replace(',', ".").parse::<f64>().ok().filter(|g| (0.5..=6.0).contains(g));
-        let answered = moodle_tasks::read(cx, |t| t.drafts.grades.contains(&id));
+        let snapshot = self.snapshot(cx);
+        let answered = moodle_tasks::read(cx, |t| t.drafts.grades.iter().any(|g| *g == id || snapshot.task(*g).is_some_and(|o| o.course == task.course)));
         if let (Some(g), Some(m)) = (grade, module)
             && !answered
-            && m.grade != Some(g)
+            && m.grade.is_none()
         {
             let (take, close) = (me.clone(), me);
             let (task_t, task_c) = (task.clone(), task.clone());
@@ -1406,7 +1443,7 @@ impl SubmitView {
                     .px(px(space::M))
                     .py(px(space::S))
                     .rounded(px(radius::CONTROL))
-                    .bg(t.ink.opacity(0.04))
+                    .bg(t.ink.opacity(tint::QUIET_BOX))
                     .text_size(px(font::CALLOUT))
                     .child(div().flex_1().min_w_0().child(trf("Note %@ für %@ übernehmen?", &[&fb.grade, &if m.name.trim().is_empty() { m.code.clone() } else { m.name.clone() }])))
                     .child(Button::new("abgabe-grade").small().label(tr("Übernehmen")).on_click(move |_, _, cx| take.update(cx, |v, cx| v.take_grade(&task_t, g, cx))))
@@ -1418,7 +1455,7 @@ impl SubmitView {
                             .items_center()
                             .justify_center()
                             .rounded(px(radius::INNER))
-                            .soft(t.ink.opacity(0.08), radius::INNER)
+                            .soft(t.ink.opacity(tint::HOVER), radius::INNER)
                             .cursor_pointer()
                             .key_nav()
                             .tooltip(tip(tr("Nicht übernehmen")))
@@ -1441,7 +1478,7 @@ impl SubmitView {
                     .gap(px(space::XXS))
                     .p(px(space::S))
                     .rounded(px(radius::CONTROL))
-                    .bg(if c.mine { t.accent.opacity(0.08) } else { t.ink.opacity(0.04) })
+                    .bg(if c.mine { t.accent.opacity(tint::MINE) } else { t.ink.opacity(tint::QUIET_BOX) })
                     .child(div().flex().gap(px(space::XS)).text_size(px(font::CAPTION)).text_color(t.secondary).child(div().font_weight(FontWeight::MEDIUM).child(if c.mine { tr("Du") } else { c.author.clone() })).child("·").child(when(c.at)))
                     .child(div().text_size(px(font::CALLOUT)).child(c.text.clone())),
             );
@@ -1460,8 +1497,6 @@ fn file_line(id: impl Into<ElementId>, name: &str, size: u64, t: &Theme) -> Stat
         .gap(px(space::S))
         .px(px(space::M))
         .py(px(space::S))
-        .soft(t.ink.opacity(0.03), 0.)
-        .cursor_pointer()
         .child(file_icon(Path::new(name), iconsize::M))
         .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().child(name.to_string())).child(div().text_size(px(font::CAPTION)).text_color(t.secondary).child(size_label(size))))
 }
@@ -1474,7 +1509,7 @@ fn quiet(t: &Theme, icon_name: &str, text: String, action: Option<AnyElement>) -
         .px(px(space::M))
         .py(px(space::S))
         .rounded(px(radius::CONTROL))
-        .bg(t.ink.opacity(0.04))
+        .bg(t.ink.opacity(tint::QUIET_BOX))
         .text_size(px(font::CALLOUT))
         .child(icon(icon_name, iconsize::S, t.secondary))
         .child(div().flex_1().min_w_0().text_color(t.secondary).child(text))
@@ -1499,9 +1534,10 @@ impl Render for SubmitView {
         if let Some(text) = self.pending_text.take() {
             self.text.update(cx, |s, cx| s.set_value(text, window, cx));
         }
-        if std::mem::take(&mut self.clear_comment) {
-            self.comment.update(cx, |c, cx| c.set_value("", window, cx));
+        if let Some(text) = self.pending_comment.take() {
+            self.comment.update(cx, |c, cx| c.set_value(text, window, cx));
         }
+        self.take_wanted(cx);
         let snapshot = self.snapshot(cx);
         let now = chrono::Utc::now().timestamp();
         let checking = moodle_tasks::read(cx, |t| t.checking);
@@ -1530,7 +1566,9 @@ impl Render for SubmitView {
             return root.child(body);
         }
         if snapshot.lacks("mod_assign_get_assignments") {
-            return root.child(unavailable("globe", tr("Abgaben nur im Browser"), tr("Dein Moodle erlaubt das Abgeben nur im Browser."), &t));
+            let home = Site::parse(&snapshot.site).ok().map(|s| s.url("/my/"));
+            let open = home.map(|u| div().pt(px(space::S)).child(Button::new("abgaben-browser").small().label(tr("In Moodle öffnen")).on_click(move |_, _, _| crate::core::library::open_path(&u))));
+            return root.child(unavailable("globe", tr("Abgaben nur im Browser"), tr("Dein Moodle erlaubt das Abgeben nur im Browser."), &t).children(open));
         }
         let selected = self.selected.filter(|id| snapshot.task(*id).is_some());
         if wide {

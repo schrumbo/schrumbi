@@ -1301,7 +1301,7 @@ impl MoodlePage {
         self.marked.iter().filter_map(|k| self.index.get(k)).filter_map(|i| listing.files.get(*i)).map(|f| f.size).sum()
     }
 
-    fn header(&self, t: &Theme, quiet: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&self, t: &Theme, quiet: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let selection = self.marked.len();
         let sort = Self::sort_default();
         let me = cx.entity();
@@ -1320,7 +1320,7 @@ impl MoodlePage {
         });
         if self.part_shown() != Part::Files {
             let title = div().flex_1().min_w_0().text_size(px(font::TITLE)).font_weight(FontWeight::BOLD).child(tr("Moodle"));
-            let row = div().flex().items_center().gap(px(space::S)).child(title).child(self.segments(t, cx)).child(menu);
+            let row = div().flex().items_center().gap(px(space::S)).child(title).child(self.segments(t, window, cx)).child(menu);
             return div().flex_none().px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row).into_any_element();
         }
         let line = |d: Div| d.flex().flex_wrap().items_center().gap_x(px(space::XS)).min_h(px(control::S)).text_size(px(font::CALLOUT)).text_color(t.secondary);
@@ -1411,7 +1411,7 @@ impl MoodlePage {
             None => subline,
         };
         let title = div().flex_1().min_w_0().text_size(px(font::TITLE)).font_weight(FontWeight::BOLD).child(tr("Moodle"));
-        let segments = super::moodle_tasks::enabled().then(|| self.segments(t, cx));
+        let segments = super::moodle_tasks::enabled().then(|| self.segments(t, window, cx));
         let row = div().flex().items_center().gap(px(space::S)).child(title).children(actions).children(segments).child(menu);
         div().flex_none().flex().flex_col().gap(px(space::XS)).px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row).child(subline).into_any_element()
     }
@@ -1421,12 +1421,13 @@ impl MoodlePage {
         self.show_part(if on { Part::Tasks } else { Part::Files }, cx);
     }
 
-    fn segments(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn segments(&self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let at = match self.part_shown() {
             Part::Files => 0.,
             Part::Tasks => 1.,
             Part::News => 2.,
         };
+        let at = super::motion::follow("moodle-segment", at, super::motion::FAST, window, cx);
         let unread = super::moodle_tasks::unread(cx);
         let button = |id: &'static str, label: String, key: ShortcutAction, part: Part, badge: usize, cx: &mut Context<Self>| {
             let on = self.part_shown() == part;
@@ -1439,7 +1440,7 @@ impl MoodlePage {
                 .justify_center()
                 .gap(px(space::XS))
                 .rounded(px(radius::INNER))
-                .soft(t.ink.opacity(0.05), radius::INNER)
+                .soft(t.ink.opacity(tint::HOVER_ROW), radius::INNER)
                 .cursor_pointer()
                 .key_nav()
                 .tooltip(tip(format!("{label}{}", key.hint())))
@@ -1455,7 +1456,7 @@ impl MoodlePage {
             .h(px(control::M))
             .p(px(space::XXS))
             .rounded(px(radius::CONTROL))
-            .bg(t.ink.opacity(0.06))
+            .bg(t.ink.opacity(tint::HOVER_FIELD))
             .child(div().absolute().top(px(space::XXS)).bottom(px(space::XXS)).left(px(space::XXS + at * metrics::SEGMENT)).w(px(metrics::SEGMENT)).rounded(px(radius::INNER)).bg(t.content).shadow_sm())
             .child(button("moodle-part-files", tr("Dateien"), ShortcutAction::GoMoodle, Part::Files, 0, cx))
             .child(button("moodle-part-tasks", tr("Abgaben"), ShortcutAction::GoMoodleTasks, Part::Tasks, 0, cx))
@@ -1843,7 +1844,7 @@ impl MoodlePage {
                     .px(px(space::M))
                     .py(px(space::S))
                     .rounded(px(radius::CONTROL))
-                    .bg(t.ink.opacity(0.04))
+                    .bg(t.ink.opacity(tint::QUIET_BOX))
                     .flex()
                     .items_center()
                     .gap(px(space::S))
@@ -1931,7 +1932,7 @@ impl MoodlePage {
             .px(px(space::M))
             .py(px(space::S))
             .rounded(px(radius::CONTROL))
-            .bg(t.ink.opacity(0.04))
+            .bg(t.ink.opacity(tint::QUIET_BOX))
             .flex()
             .items_center()
             .gap(px(space::S))
@@ -1963,7 +1964,7 @@ impl Render for MoodlePage {
         } else {
             let part = self.part_shown();
             let screen = if part == Part::Files { self.state_screen(&t, cx) } else { None };
-            let header = self.header(&t, screen.is_some(), cx);
+            let header = self.header(&t, screen.is_some(), window, cx);
             let page = div().size_full().flex().flex_col().child(header).child(div().h(px(1.)).flex_none().bg(t.separator));
             match screen {
                 _ if part == Part::Tasks => page.child(div().flex_1().min_h_0().child(self.submit_view(window, cx))).into_any_element(),

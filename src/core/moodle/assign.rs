@@ -14,20 +14,6 @@ use serde_json::Value;
 use super::{Client, Error, int, net, reachable, text};
 use crate::core::i18n::{tr, trf};
 
-/// The Moodle functions this feature uses, so a university that switched one off is told apart from a broken call.
-pub const FUNCTIONS: [&str; 10] = [
-    "mod_assign_get_assignments",
-    "mod_assign_get_submission_status",
-    "mod_assign_save_submission",
-    "mod_assign_submit_for_grading",
-    "mod_assign_remove_submission",
-    "core_comment_get_comments",
-    "core_comment_add_comments",
-    "message_popup_get_popup_notifications",
-    "core_message_mark_notification_read",
-    "core_calendar_get_calendar_events",
-];
-
 /// Which files an assignment takes; zero means Moodle sets no limit of its own.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -118,10 +104,24 @@ pub struct Status {
     pub graded: bool,
     pub extension: i64,
     /// Group members who still have to hand in, for group submissions that need everyone.
-    pub waiting_for: usize,
+    pub waiting: Vec<i64>,
+    /// In a group that needs everyone: this user's part is in, while the group's is not yet.
+    pub handed_in: bool,
     pub group: bool,
     pub feedback: Option<Feedback>,
     pub fetched: i64,
+}
+
+impl Status {
+    /// Group members still to hand in.
+    pub fn waiting_for(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// Marks this user's part of a group submission as in once Moodle no longer waits for them.
+    pub fn settle(&mut self, user: i64) {
+        self.handed_in = self.group && self.stage != Stage::Submitted && !self.waiting.is_empty() && user > 0 && !self.waiting.contains(&user);
+    }
 }
 
 /// One comment on a submission.
@@ -281,6 +281,7 @@ impl Task {
         }
         match s.stage {
             Stage::Submitted => Phase::Submitted,
+            _ if s.handed_in => Phase::Submitted,
             _ if self.opens > now => Phase::NotYet,
             _ if s.locked || (!s.can_edit && self.cutoff > 0 && now > self.cutoff.max(s.extension)) => Phase::Closed,
             _ if !s.can_edit && s.stage == Stage::New && self.cutoff > 0 && now > self.cutoff => Phase::Closed,
@@ -315,7 +316,7 @@ impl Snapshot {
     }
 }
 
-fn html_text(html: &str) -> String {
+pub(super) fn html_text(html: &str) -> String {
     static BREAK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<br\s*/?>|</(li|tr)>").expect("break pattern"));
     static PARAGRAPH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)</(p|div|h[1-6]|ul|ol|table)>").expect("paragraph pattern"));
     static ITEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<li[^>]*>").expect("item pattern"));
@@ -353,11 +354,6 @@ fn html_text(html: &str) -> String {
 pub fn text_html(text: &str) -> String {
     let escaped = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     escaped.split("\n\n").filter(|p| !p.trim().is_empty()).map(|p| format!("<p>{}</p>", p.trim().replace('\n', "<br>"))).collect()
-}
-
-/// Plain text of anything Moodle sends as HTML.
-pub fn plain(html: &str) -> String {
-    html_text(html)
 }
 
 fn files_in(v: Option<&Value>) -> Vec<SubFile> {
@@ -399,7 +395,7 @@ fn parse_types(raw: &str) -> (Vec<String>, bool) {
         if let Some(ext) = part.strip_prefix('.') {
             types.insert(format!(".{ext}"));
         } else if let Some(list) = type_group(&part) {
-            types.extend(list.iter().map(|s| s.to_string()));
+            types.extend(list.iter().map(ToString::to_string));
         } else {
             unknown = true;
         }
@@ -529,7 +525,8 @@ pub fn parse_status(v: &Value, now: i64) -> Status {
         locked: int(&last, "locked") == 1,
         graded: int(&last, "graded") == 1 || text(&last, "gradingstatus") == "graded" && feedback.as_ref().is_some_and(|f| !f.grade.is_empty()),
         extension: int(&last, "extensionduedate"),
-        waiting_for: last.get("submissiongroupmemberswhoneedtosubmit").and_then(Value::as_array).map_or(0, Vec::len),
+        waiting: last.get("submissiongroupmemberswhoneedtosubmit").and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).collect()).unwrap_or_default(),
+        handed_in: false,
         group: team.is_some(),
         feedback,
         fetched: now,
@@ -574,7 +571,8 @@ pub fn parse_events(v: &Value) -> BTreeMap<i64, i64> {
         .flatten()
         .filter(|e| text(e, "modulename") == "assign" && matches!(text(e, "eventtype").as_str(), "due" | "gradingdue" | ""))
         .filter(|e| text(e, "eventtype") != "gradingdue")
-        .filter_map(|e| (int(e, "id") > 0 && int(e, "instance") > 0).then(|| (int(e, "id"), int(e, "instance"))))
+        .filter(|e| int(e, "id") > 0 && int(e, "instance") > 0)
+        .map(|e| (int(e, "id"), int(e, "instance")))
         .collect()
 }
 
@@ -702,7 +700,7 @@ impl Pick {
 
     pub fn size(&self) -> u64 {
         match self {
-            Pick::Local(p) => std::fs::metadata(p).map(|m| m.len()).unwrap_or(0),
+            Pick::Local(p) => std::fs::metadata(p).map_or(0, |m| m.len()),
             Pick::Remote(f) => f.size,
         }
     }
@@ -842,8 +840,14 @@ fn snapshot_file() -> Option<PathBuf> {
     crate::core::prefs::config_dir().map(|d| d.join("moodle-abgaben.json"))
 }
 
-fn drafts_file() -> Option<PathBuf> {
-    crate::core::prefs::config_dir().map(|d| d.join("moodle-entwuerfe.json"))
+fn drafts_file(site: &str) -> Option<PathBuf> {
+    crate::core::prefs::config_dir().map(|d| d.join(drafts_name(site)))
+}
+
+/// One file per Moodle, so drafts of two sites never meet.
+pub(crate) fn drafts_name(site: &str) -> String {
+    let hash = site.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("moodle-entwuerfe-{hash:016x}.json")
 }
 
 pub(crate) fn load_snapshot_from(path: &Path, site: &str) -> Option<Snapshot> {
@@ -884,22 +888,22 @@ pub(crate) fn load_drafts_from(path: &Path, site: &str) -> Drafts {
 }
 
 pub fn load_drafts(site: &str) -> Drafts {
-    drafts_file().map(|p| load_drafts_from(&p, site)).unwrap_or_else(|| Drafts { site: site.into(), ..Default::default() })
+    drafts_file(site).map_or_else(|| Drafts { site: site.into(), ..Default::default() }, |p| load_drafts_from(&p, site))
 }
 
 pub fn save_drafts(d: &Drafts) -> std::io::Result<()> {
-    save_json_at(&drafts_file().ok_or_else(|| std::io::Error::other("no settings folder"))?, d)
+    if d.site.is_empty() {
+        return Err(std::io::Error::other("drafts without a site"));
+    }
+    save_json_at(&drafts_file(&d.site).ok_or_else(|| std::io::Error::other("no settings folder"))?, d)
 }
 
-/// Deletes what was kept about assignments; drafts stay unless `drafts` says so.
-pub fn forget(drafts: bool) {
-    for path in [snapshot_file(), drafts.then(drafts_file).flatten()].into_iter().flatten() {
+/// Deletes what was last seen in Moodle; typed drafts stay.
+pub fn forget() {
+    if let Some(path) = snapshot_file() {
         let _ = std::fs::remove_file(path);
     }
 }
-
-/// Progress of one upload: bytes sent so far and of how many.
-pub type Progress<'a> = &'a (dyn Fn(u64, u64) + Sync);
 
 struct Counting<'a, R: Read> {
     inner: R,
@@ -932,6 +936,19 @@ fn upload_error(code: &str, message: &str, secret: &str) -> Error {
     }
 }
 
+/// The name Moodle keeps for an uploaded file: composed Unicode without the characters it strips.
+pub(crate) fn moodle_file_name(name: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    let clean: String = name.nfc().filter(|c| !c.is_control() && !"&<>\"`|':\\/".contains(*c)).collect();
+    if clean.trim().is_empty() || clean == "." || clean == ".." { "Datei".into() } else { clean }
+}
+
+/// The letters and digits of a text, so filters Moodle runs on it, such as emoticons or links, do not count as a change.
+fn letters(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.nfc().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
 fn quote_name(name: &str) -> String {
     name.replace(['"', '\r', '\n'], "_")
 }
@@ -945,10 +962,6 @@ impl Client {
             }
             other => other,
         }
-    }
-
-    pub fn tasks(&self, courses: &[i64]) -> Result<Vec<Task>, Error> {
-        self.call_switch("mod_assign_get_assignments", &refs(&numbered("courseids", courses))).map(|v| parse_tasks(&v))
     }
 
     fn call_switch(&self, function: &str, params: &[(&str, String)]) -> Result<Value, Error> {
@@ -989,17 +1002,8 @@ impl Client {
         Ok(thread)
     }
 
-    pub fn notices(&self, user: i64) -> Result<Vec<Notice>, Error> {
-        let v = self.call_switch("message_popup_get_popup_notifications", &[("useridto", user.to_string()), ("newestfirst", "1".into()), ("limit", "30".into()), ("offset", "0".into())])?;
-        Ok(parse_notices(&v))
-    }
-
     pub fn mark_read(&self, notice: i64) -> Result<(), Error> {
         self.call_switch("core_message_mark_notification_read", &[("notificationid", notice.to_string()), ("timeread", chrono::Utc::now().timestamp().to_string())]).map(|_| ())
-    }
-
-    pub fn events(&self, courses: &[i64]) -> Result<BTreeMap<i64, i64>, Error> {
-        self.call_switch("core_calendar_get_calendar_events", &refs(&event_params(courses, chrono::Utc::now().timestamp()))).map(|v| parse_events(&v))
     }
 
     /// Everything at once for a fresh look: assignments, the status of the ones that matter, comments, notifications.
@@ -1043,6 +1047,9 @@ impl Client {
         if let Some(e) = statuses.iter().find_map(|(_, r)| r.as_ref().err().filter(|e| e.needs_login())) {
             return Err(e.clone());
         }
+        if statuses.iter().any(|(_, r)| r.is_ok()) {
+            missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove("mod_assign_get_submission_status");
+        }
         let mut status: BTreeMap<i64, Status> = old.status.iter().filter(|(id, _)| tasks.iter().any(|t| t.id == **id)).map(|(k, v)| (*k, v.clone())).collect();
         for (id, r) in statuses {
             if let Ok(s) = r {
@@ -1052,6 +1059,7 @@ impl Client {
         let mut comments: BTreeMap<i64, Vec<Comment>> = old.comments.iter().filter(|(id, _)| tasks.iter().any(|t| t.id == **id)).map(|(k, v)| (*k, v.clone())).collect();
         let lacks_comments = missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains("core_comment_get_comments");
         if !lacks_comments {
+            let (mut read, mut refused) = (0, 0);
             for t in tasks.iter().filter(|t| t.comments) {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
@@ -1063,11 +1071,20 @@ impl Client {
                 }
                 match self.try_call(&missing, "core_comment_get_comments", &comment_params(t, s.submission)) {
                     Ok(v) => {
+                        read += 1;
                         comments.insert(t.id, parse_comments(&v, user));
                     }
-                    Err(Error::Unavailable) => break,
+                    Err(Error::Unavailable) => {
+                        refused += 1;
+                        if read == 0 && refused >= 3 {
+                            break;
+                        }
+                    }
                     Err(_) => {}
                 }
+            }
+            if read > 0 {
+                missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove("core_comment_get_comments");
             }
         }
         let notices = match self.try_call(&missing, "message_popup_get_popup_notifications", &[("useridto", user.to_string()), ("newestfirst", "1".into()), ("limit", "30".into()), ("offset", "0".into())]) {
@@ -1082,6 +1099,9 @@ impl Client {
                 Err(_) => old.events.clone(),
             }
         };
+        for s in status.values_mut() {
+            s.settle(user);
+        }
         let mut fresh = Snapshot { site: self.site.address(), user, fetched: now, tasks, status, comments, notices, events, news: Vec::new(), missing: missing.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner), announced: old.announced.clone() };
         let mut news = news_between(old, &fresh, now);
         let soon = due_soon(&fresh, now);
@@ -1166,7 +1186,7 @@ impl Client {
                 if cancel.load(Ordering::Relaxed) {
                     return Err(Error::Cancelled);
                 }
-                let name = pick.name();
+                let name = moodle_file_name(&pick.name());
                 let path = match pick {
                     Pick::Local(p) => p.clone(),
                     Pick::Remote(f) => {
@@ -1174,7 +1194,7 @@ impl Client {
                         self.fetch_temp(f, &temp, cancel)?
                     }
                 };
-                let total = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let total = std::fs::metadata(&path).map_or(0, |m| m.len());
                 let report = |sent: u64| progress(i, sent, total);
                 item = self.upload_file(&path, &name, item, cancel, &report)?;
                 names.push(name);
@@ -1194,14 +1214,14 @@ impl Client {
             let v = self.call_switch("mod_assign_save_submission", &params)?;
             warnings(&v)?;
             let back = self.status(task.id)?;
-            let mut got: Vec<String> = back.files.iter().map(|f| f.name.to_lowercase()).collect();
+            let mut got: Vec<String> = back.files.iter().map(|f| moodle_file_name(&f.name).to_lowercase()).collect();
             let mut want: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
             got.sort();
             want.sort();
             if task.takes_files() && got != want {
                 return Err(Error::Moodle(tr("Moodle zeigt andere Dateien als gesendet. Prüfe die Abgabe.")));
             }
-            if task.online_text && back.text.split_whitespace().collect::<Vec<_>>() != text.split_whitespace().collect::<Vec<_>>() {
+            if task.online_text && letters(&back.text) != letters(text) {
                 return Err(Error::Moodle(tr("Moodle zeigt einen anderen Text als gesendet. Prüfe die Abgabe.")));
             }
             if back.stage == Stage::New && (!names.is_empty() || !text.trim().is_empty()) {
@@ -1214,11 +1234,12 @@ impl Client {
     }
 
     /// Hands the submission in for grading and reads back that Moodle has it as submitted.
-    pub fn submit(&self, task: &Task, accept: bool) -> Result<Status, Error> {
+    pub fn submit(&self, task: &Task, accept: bool, user: i64) -> Result<Status, Error> {
         let v = self.call_switch("mod_assign_submit_for_grading", &[("assignmentid", task.id.to_string()), ("acceptsubmissionstatement", if accept { "1" } else { "0" }.into())])?;
         warnings(&v)?;
-        let back = self.status(task.id)?;
-        if back.stage != Stage::Submitted && back.waiting_for == 0 {
+        let mut back = self.status(task.id)?;
+        back.settle(user);
+        if back.stage != Stage::Submitted && !back.handed_in {
             return Err(Error::Moodle(tr("Moodle hat die Abgabe nicht angenommen.")));
         }
         Ok(back)

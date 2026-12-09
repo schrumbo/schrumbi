@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,8 @@ pub struct Tasks {
     last: Option<Instant>,
     cancel: Arc<AtomicBool>,
     loaded: bool,
+    drafts_ready: bool,
+    generation: u64,
 }
 
 struct Store(Entity<Tasks>);
@@ -46,7 +49,7 @@ pub fn read<R>(cx: &App, f: impl FnOnce(&Tasks) -> R) -> R {
 
 /// Sets up the store and the rare background checks; they run only while the app runs.
 pub fn init(cx: &mut App) {
-    let tasks = cx.new(|_| Tasks { snapshot: Arc::new(Snapshot::default()), drafts: Drafts::default(), checking: false, problem: None, last: None, cancel: Arc::new(AtomicBool::new(false)), loaded: false });
+    let tasks = cx.new(|_| Tasks { snapshot: Arc::new(Snapshot::default()), drafts: Drafts::default(), checking: false, problem: None, last: None, cancel: Arc::new(AtomicBool::new(false)), loaded: false, drafts_ready: false, generation: 0 });
     cx.set_global(Store(tasks));
     if enabled() {
         load(cx);
@@ -75,10 +78,10 @@ fn load(cx: &mut App) {
     me.update(cx, |t, _| t.loaded = true);
     let task = cx.background_spawn(async move {
         let site = account::load()?.site;
-        Some((assign::load_snapshot(&site), assign::load_drafts(&site)))
+        Some(assign::load_snapshot(&site))
     });
     cx.spawn(async move |cx| {
-        let Some((snapshot, drafts)) = task.await else { return };
+        let Some(snapshot) = task.await else { return };
         cx.update(|cx| {
             me.update(cx, |t, cx| {
                 if t.snapshot.fetched == 0
@@ -86,13 +89,64 @@ fn load(cx: &mut App) {
                 {
                     t.snapshot = Arc::new(s);
                 }
-                if t.drafts.items.is_empty() {
-                    t.drafts = drafts;
-                }
                 cx.notify();
             });
+            drafts_for_site(cx);
             publish(cx);
         });
+    })
+    .detach();
+}
+
+/// Brings the drafts of the Moodle in view from disk; edits made meanwhile win and are only written after that.
+fn drafts_for_site(cx: &mut App) {
+    let me = entity(cx);
+    let site = me.read(cx).snapshot.site.clone();
+    if site.is_empty() || me.read(cx).drafts.site == site {
+        return;
+    }
+    me.update(cx, |t, _| {
+        t.drafts = Drafts { site: site.clone(), ..Default::default() };
+        t.drafts_ready = false;
+    });
+    let path_site = site.clone();
+    let task = cx.background_spawn(async move { assign::load_drafts(&path_site) });
+    cx.spawn(async move |cx| {
+        let disk = task.await;
+        cx.update(|cx| {
+            let merged = me.update(cx, |t, cx| {
+                if t.drafts.site != site {
+                    return None;
+                }
+                let typed = !t.drafts.items.is_empty() || !t.drafts.grades.is_empty();
+                for (id, draft) in disk.items {
+                    t.drafts.items.entry(id).or_insert(draft);
+                }
+                t.drafts.grades.extend(disk.grades);
+                t.drafts_ready = true;
+                cx.notify();
+                typed.then(|| t.drafts.clone())
+            });
+            if let Some(d) = merged {
+                save_drafts_later(d, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+static PENDING: Mutex<BTreeMap<String, Drafts>> = Mutex::new(BTreeMap::new());
+static WRITING: Mutex<()> = Mutex::new(());
+
+/// Writes the newest drafts of a site; an older copy never lands after a newer one.
+fn save_drafts_later(drafts: Drafts, cx: &mut App) {
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner).insert(drafts.site.clone(), drafts);
+    cx.background_spawn(async move {
+        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let next = std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner));
+        for d in next.values() {
+            let _ = assign::save_drafts(d);
+        }
     })
     .detach();
 }
@@ -125,6 +179,8 @@ pub fn set_enabled(on: bool, cx: &mut App) {
         });
     }
     publish(cx);
+    super::app::bind_keys(cx);
+    super::app::rebuild_menus(cx);
 }
 
 /// Looks again when the last look is older than a few minutes, e.g. when the page opens.
@@ -142,12 +198,12 @@ pub fn check(full: bool, cx: &mut App) {
     }
     let me = entity(cx);
     let cancel = Arc::new(AtomicBool::new(false));
-    let old = me.update(cx, |t, cx| {
+    let (old, generation) = me.update(cx, |t, cx| {
         t.checking = true;
         t.cancel = cancel.clone();
         t.last = Some(Instant::now());
         cx.notify();
-        t.snapshot.clone()
+        (t.snapshot.clone(), t.generation)
     });
     let stop = cancel.clone();
     let task = cx.background_spawn(async move {
@@ -168,9 +224,16 @@ pub fn check(full: bool, cx: &mut App) {
                 return;
             }
             let mut alerts = Vec::new();
+            let mut again = false;
             let changed = me.update(cx, |t, cx| {
                 t.checking = false;
                 let changed = match result {
+                    Ok(_) if t.generation != generation => {
+                        again = true;
+                        let current = t.snapshot.clone();
+                        cx.background_spawn(async move { assign::save_snapshot(&current) }).detach();
+                        false
+                    }
                     Ok(fresh) => {
                         t.problem = None;
                         let changed = *t.snapshot != fresh;
@@ -194,7 +257,11 @@ pub fn check(full: bool, cx: &mut App) {
             if changed {
                 publish(cx);
             }
+            drafts_for_site(cx);
             alert(alerts, cx);
+            if again {
+                check(false, cx);
+            }
         });
     })
     .detach();
@@ -238,24 +305,25 @@ pub fn put(snapshot: Snapshot, cx: &mut App) {
     cx.background_spawn(async move { assign::save_snapshot(&saved) }).detach();
     entity(cx).update(cx, |t, cx| {
         t.snapshot = snapshot;
+        t.generation += 1;
         cx.notify();
     });
+    drafts_for_site(cx);
     publish(cx);
 }
 
 /// Keeps the drafts on disk right away, so a crash or going offline loses nothing.
 pub fn keep_drafts(cx: &mut App, f: impl FnOnce(&mut Drafts)) {
+    drafts_for_site(cx);
     let me = entity(cx);
-    let site = me.read(cx).snapshot.site.clone();
     let drafts = me.update(cx, |t, cx| {
-        if t.drafts.site.is_empty() {
-            t.drafts.site = site;
-        }
         f(&mut t.drafts);
         cx.notify();
-        t.drafts.clone()
+        t.drafts_ready.then(|| t.drafts.clone())
     });
-    cx.background_spawn(async move { assign::save_drafts(&drafts) }).detach();
+    if let Some(d) = drafts {
+        save_drafts_later(d, cx);
+    }
 }
 
 /// After signing out: what was known goes, typed drafts stay.
@@ -268,7 +336,7 @@ pub fn signed_out(cx: &mut App) {
         t.last = None;
         cx.notify();
     });
-    cx.background_spawn(async move { assign::forget(false) }).detach();
+    cx.background_spawn(async move { assign::forget() }).detach();
     publish(cx);
 }
 

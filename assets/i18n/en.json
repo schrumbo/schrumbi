@@ -2609,5 +2609,10 @@
   "Neues Feedback in Moodle": "New feedback in Moodle",
   "Abgeben…": "Hand in…",
   "Vorige Abgabe": "Previous assignment",
-  "Nächste Abgabe": "Next assignment"
+  "Nächste Abgabe": "Next assignment",
+  "1 Neues aus Moodle": "1 new from Moodle",
+  "Frist geändert": "Deadline changed",
+  "Noch nicht geladen": "Not loaded yet",
+  "Vorbei (%@)": "Past (%@)",
+  "Abgebrochen. Der Entwurf liegt in Moodle, abgegeben ist noch nichts.": "Cancelled. The draft is in Moodle, nothing has been handed in yet."
 }

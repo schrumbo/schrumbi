@@ -3090,6 +3090,9 @@ impl Library {
     // MARK: Mutations
 
     pub fn set_status(&mut self, status: Option<Status>, id: &str, announce: bool) {
+        if self.is_moodle(id) {
+            return;
+        }
         let Some(a) = self.assignment(id).cloned() else { return };
         let before = self.state_snapshot();
         match status {
@@ -3119,6 +3122,9 @@ impl Library {
     pub fn complete_all(&mut self, ids: &[String]) {
         let before = self.state_snapshot();
         for id in ids {
+            if self.is_moodle(id) {
+                continue;
+            }
             let Some(status) = self.assignment(id).map(|a| if a.upload { Status::Uploaded } else { Status::Done }) else { continue };
             self.state.overrides.insert(id.clone(), Override { status, date: Utc::now() });
         }
@@ -4676,12 +4682,12 @@ impl Library {
             if let Some(h) = before {
                 let soon = a.due - Duration::hours(h);
                 if soon > self.now {
-                    out.push(Reminder { assignment_id: a.id.clone(), upload: a.upload, id: format!("{}.h", a.id), title: title.clone(), body: trf("Fällig in %lld Std. (%@)", &[&h, &due]), fire: soon });
+                    out.push(Reminder { assignment_id: a.id.clone(), upload: a.upload && !self.is_moodle(&a.id), id: format!("{}.h", a.id), title: title.clone(), body: trf("Fällig in %lld Std. (%@)", &[&h, &due]), fire: soon });
                 }
             }
             let early = a.due - Duration::days(1);
             if early_too && early > self.now {
-                out.push(Reminder { assignment_id: a.id.clone(), upload: a.upload, id: format!("{}.d", a.id), title, body: trf("Fällig morgen (%@)", &[&due]), fire: early });
+                out.push(Reminder { assignment_id: a.id.clone(), upload: a.upload && !self.is_moodle(&a.id), id: format!("{}.d", a.id), title, body: trf("Fällig morgen (%@)", &[&due]), fire: early });
             }
         }
         out.sort_by_key(|r| r.fire);
