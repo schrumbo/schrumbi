@@ -71,8 +71,8 @@ fn any_handed_over_text_is_recognised() {
     assert_eq!(detect(&tcp, None), Detected::Unsupported(Unsupported::WireGuardTcp));
     assert_eq!(detect("client\ndev tun\nremote vpn.uni.de 1194\n<ca>\n</ca>", None), Detected::Unsupported(Unsupported::OpenVpn));
     assert_eq!(detect("irgendwas", Some("uni.ovpn")), Detected::Unsupported(Unsupported::OpenVpn));
-    assert_eq!(detect("<?xml version=\"1.0\"?><AnyConnectProfile><ServerList><HostEntry><HostName>x</HostName></HostEntry></ServerList></AnyConnectProfile>", Some("p.xml")), Detected::Unsupported(Unsupported::AnyConnect));
-    assert_eq!(detect("vpn.uni-beispiel.de", None), Detected::Unsupported(Unsupported::AnyConnect));
+    assert!(matches!(detect("<?xml version=\"1.0\"?><AnyConnectProfile><ServerList><HostEntry><HostName>x</HostName></HostEntry></ServerList></AnyConnectProfile>", Some("p.xml")), Detected::Broken(ref m) if m.contains("keine Adresse")));
+    assert!(matches!(detect("vpn.uni-beispiel.de", None), Detected::Ready(Access::OpenConnect { .. })));
     assert_eq!(detect("<plist>IKEv2</plist>", Some("uni.mobileconfig")), Detected::Unsupported(Unsupported::Ipsec));
     let proxy = |t: &str| match detect(t, None) {
         Detected::Ready(Access::Proxy { proxy }) => proxy,
@@ -141,6 +141,80 @@ fn secrets_never_show_in_prints_errors_or_the_wrong_files() {
     forget_at(&path).unwrap();
     assert!(!path.exists());
     forget_at(&path).unwrap();
+}
+
+#[test]
+fn gateway_addresses_and_anyconnect_profiles_are_recognised() {
+    let gateway = |t: &str| match detect(t, None) {
+        Detected::Ready(Access::OpenConnect { gateway }) => gateway,
+        other => panic!("{t}: {other:?}"),
+    };
+    let g = gateway("vpn.uni-beispiel.de");
+    assert_eq!((g.server.as_str(), g.protocol, g.user.as_str(), g.pin.as_str()), ("https://vpn.uni-beispiel.de", Protocol::AnyConnect, "", ""));
+    assert_eq!(gateway("  https://VPN.uni-beispiel.de:8443/Studierende ").server, "https://vpn.uni-beispiel.de:8443/Studierende");
+    assert_eq!(gateway("https://vpn.uni-beispiel.de:443/").server, "https://vpn.uni-beispiel.de");
+    assert_eq!(gateway("vpn.uni-beispiel.de:8443").server, "https://vpn.uni-beispiel.de:8443");
+    assert_eq!(gateway("10.0.0.1").server, "https://10.0.0.1");
+    assert_eq!(gateway("https://vpn").server, "https://vpn");
+    assert_eq!(gateway("https://vpn.uni-beispiel.de/+CSCOE+/logon.html").protocol, Protocol::AnyConnect);
+    assert_eq!(gateway("https://vpn.uni-beispiel.de/it/vpn").server, "https://vpn.uni-beispiel.de/it/vpn");
+    let gp = gateway("https://gp.uni-beispiel.de/global-protect/login.esp?x=1#f");
+    assert_eq!((gp.server.as_str(), gp.protocol), ("https://gp.uni-beispiel.de/global-protect/login.esp", Protocol::GlobalProtect));
+    for (text, protocol) in [
+        ("https://vpn.uni-beispiel.de/ssl-vpn/login.esp", Protocol::GlobalProtect),
+        ("https://vpn.uni-beispiel.de/dana-na/auth/url_default/welcome.cgi", Protocol::Pulse),
+        ("https://vpn.uni-beispiel.de/remote/login", Protocol::Fortinet),
+        ("https://vpn.uni-beispiel.de/my.policy", Protocol::F5),
+    ] {
+        assert_eq!(gateway(text).protocol, protocol, "{text}");
+    }
+    for proxy in ["proxy.uni.de:8080", "cache.uni.de", "http://vpn.uni.de", "vpn.uni.de:3128", "vpn.uni.de:1080", "socks5://vpn.uni.de:1080", "wwwproxy.uni.de", "webproxy.uni.de:9999", "https://proxy.uni.de", "https://anna:pw@vpn.uni.de", "10.0.0.1:8888", "vpn.uni.de:8000", "vpn.uni.de:8118"] {
+        assert!(matches!(detect(proxy, None), Detected::Ready(Access::Proxy { .. })), "{proxy}: {:?}", detect(proxy, None));
+    }
+    for broken in ["vpn.uni.de:abc", "https://vpn.uni.de:99999"] {
+        assert!(matches!(detect(broken, None), Detected::Broken(_)), "{broken}");
+    }
+    assert!(matches!(detect("https://www.uni-beispiel.de/it/vpn", None), Detected::Broken(ref m) if m.contains("Webadresse")));
+    assert!(matches!(detect("https://moodle.uni-beispiel.de/", None), Detected::Broken(ref m) if m.contains("Adresse von Moodle")));
+    let profile = |entry: &str| format!("\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<AnyConnectProfile xmlns=\"http://schemas.xmlsoap.org/encoding/\"><ServerList>{entry}</ServerList></AnyConnectProfile>");
+    let found = |entry: &str| match detect(&profile(entry), Some("uni.xml")) {
+        Detected::Ready(Access::OpenConnect { gateway }) => gateway,
+        other => panic!("{entry}: {other:?}"),
+    };
+    let g = found("<HostEntry><HostName>Uni</HostName><HostAddress>vpn.uni-beispiel.de</HostAddress><UserGroup>Studierende</UserGroup></HostEntry><HostEntry><HostAddress>zweiter.uni.de</HostAddress></HostEntry>");
+    assert_eq!((g.server.as_str(), g.protocol), ("https://vpn.uni-beispiel.de/Studierende", Protocol::AnyConnect));
+    assert_eq!(found("<HostEntry><HostAddress>https://vpn.uni-beispiel.de:8443</HostAddress></HostEntry>").server, "https://vpn.uni-beispiel.de:8443");
+    assert_eq!(found("<HostEntry><HostAddress>vpn.uni-beispiel.de</HostAddress><UserGroup>Alle Studierende</UserGroup></HostEntry>").server, "https://vpn.uni-beispiel.de/Alle%20Studierende");
+    assert_eq!(found("<HostEntry><HostAddress> vpn.uni-beispiel.de </HostAddress><UserGroup></UserGroup></HostEntry>").server, "https://vpn.uni-beispiel.de");
+    for bad in ["<HostEntry><HostName>x</HostName></HostEntry>", "<HostEntry><HostAddress>vpn uni</HostAddress></HostEntry>", ""] {
+        assert!(matches!(detect(&profile(bad), Some("uni.xml")), Detected::Broken(_)), "{bad}");
+    }
+    assert!(matches!(detect("<HostEntry><HostAddress>vpn.uni.de</HostAddress></HostEntry>", None), Detected::Ready(Access::OpenConnect { .. })));
+}
+
+#[test]
+fn an_openconnect_access_is_kept_private_and_old_files_still_load() {
+    let gateway = Gateway { server: "https://vpn.uni-beispiel.de".into(), protocol: Protocol::GlobalProtect, user: "anna".into(), password: "streng-geheim".into(), group: String::new(), pin: String::new() };
+    let access = Access::OpenConnect { gateway: gateway.clone() };
+    for printed in [format!("{access:?}"), format!("{gateway:?}"), access.summary()] {
+        assert!(!printed.contains("streng-geheim"), "{printed}");
+    }
+    assert_eq!(access.summary(), "GlobalProtect über vpn.uni-beispiel.de");
+    assert_eq!(access.secrets(), vec!["streng-geheim".to_string()]);
+    assert_eq!(Access::OpenConnect { gateway: Gateway { server: "https://[fd00::1]:8443/x".into(), ..gateway.clone() } }.outer_host(), "fd00::1");
+    assert_eq!(Protocol::Juniper.cli(), "nc");
+    assert_eq!(Protocol::Pulse.label(), "Ivanti Pulse Secure");
+    assert!(windows_answer(&gateway).contains("GlobalProtect") && !windows_answer(&gateway).contains("%@"));
+    let dir = scratch("openconnect-store");
+    let path = dir.join("moodle-access.json");
+    save_at(&path, &access).unwrap();
+    assert_eq!(load_from(&path), Some(access));
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+    std::fs::write(&path, r#"{"kind":"proxy","proxy":{"kind":"http","host":"proxy.uni.de","port":3128}}"#).unwrap();
+    assert!(matches!(load_from(&path), Some(Access::Proxy { .. })));
+    std::fs::write(&path, r#"{"kind":"openconnect","gateway":{"server":"https://vpn.uni.de","protocol":"anyconnect"}}"#).unwrap();
+    assert!(matches!(load_from(&path), Some(Access::OpenConnect { gateway }) if gateway.user.is_empty() && gateway.pin.is_empty()));
 }
 
 fn rt() -> tokio::runtime::Runtime {
@@ -540,5 +614,381 @@ mod packets {
         assert!(login_with(&site, USER, PASSWORD, Some(&route)).is_ok());
         assert_eq!(starts.load(std::sync::atomic::Ordering::Relaxed), 2);
         assert!(relay.health.lock().unwrap().problem.is_none());
+    }
+}
+
+#[test]
+fn helper_entry() {
+    let Ok(role) = std::env::var("SCHRUMBI_TEST_ROLE") else { return };
+    #[cfg(unix)]
+    {
+        let code = match role.as_str() {
+            "openconnect" => {
+                let args = match std::env::var("SCHRUMBI_TEST_ARGS") {
+                    Ok(joined) => joined.lines().map(str::to_string).collect(),
+                    Err(_) => std::env::args().skip_while(|a| a != "--").skip(1).collect(),
+                };
+                mock::fake_openconnect(args)
+            }
+            "bridge" => bridge::entry().unwrap_or(1),
+            _ => return,
+        };
+        std::process::exit(code);
+    }
+    #[cfg(not(unix))]
+    let _ = role;
+}
+
+#[cfg(unix)]
+mod openconnect_flow {
+    use std::net::SocketAddr;
+    use std::sync::OnceLock;
+
+    use super::super::bridge::Door;
+    use super::super::external::{self, Found};
+    use super::super::openconnect::{self, Ask, Env, Fail, Step, parse_cookie};
+    use super::super::stack::Problem;
+    use super::*;
+    use crate::core::moodle::mock::{FakeGateway, Launch, fake_gateway};
+
+    fn helper_args() -> Vec<String> {
+        let parent = module_path!().rsplit_once("::").map_or("", |(parent, _)| parent);
+        let path = parent.split_once("::").map_or("", |(_, rest)| rest);
+        ["--exact".to_string(), format!("{path}::helper_entry"), "--nocapture".to_string(), "--quiet".to_string()].into()
+    }
+
+    fn bridge_wrapper() -> std::path::PathBuf {
+        static WRAPPER: OnceLock<std::path::PathBuf> = OnceLock::new();
+        WRAPPER
+            .get_or_init(|| {
+                let path = scratch("bridge-wrapper").join("bridge");
+                let args = helper_args().iter().map(|a| format!("'{a}'")).collect::<Vec<_>>().join(" ");
+                std::fs::write(&path, format!("#!/bin/sh\nexport SCHRUMBI_TEST_ROLE=bridge\nexec '{}' {args} >/dev/null\n", std::env::current_exe().unwrap().display())).unwrap();
+                std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+                path
+            })
+            .clone()
+    }
+
+    struct Rig {
+        #[allow(dead_code)]
+        server: mock::Server,
+        site: Site,
+        fake: FakeGateway,
+        gateway: Gateway,
+        relay: relay::Relay,
+    }
+
+    impl Rig {
+        fn new(name: &str, scenario: &str, idle: Option<Duration>, big: u64) -> Rig {
+            let (server, site) = vpn_mock(big);
+            let moodle: SocketAddr = server.direct.trim_start_matches("http://").parse().unwrap();
+            let launch = Launch { exe: std::env::current_exe().unwrap(), args: helper_args(), libtest: true, scenario: Some(scenario.to_string()) };
+            let fake = fake_gateway(moodle, launch).unwrap();
+            let gateway = Gateway { server: format!("https://{}/{name}", mock::GATEWAY_HOST), protocol: Protocol::AnyConnect, user: "student".into(), password: "geheim".into(), group: String::new(), pin: String::new() };
+            openconnect::use_in_tests(&gateway.server, Env { program: Some(fake.bin.join("openconnect")), bridge_exe: Some(bridge_wrapper()) });
+            Rig { server, site, fake, gateway, relay: relay::Relay::open(idle).unwrap() }
+        }
+
+        fn access(&self) -> Access {
+            Access::OpenConnect { gateway: self.gateway.clone() }
+        }
+
+        fn route(&self) -> Route {
+            route_for(&self.access(), Some(&self.relay)).unwrap()
+        }
+
+        fn program(&self) -> std::path::PathBuf {
+            self.fake.bin.join("openconnect")
+        }
+
+        fn runs(&self, phase: u8) -> usize {
+            self.fake.lines().iter().filter(|l| l.starts_with(&format!("run phase={phase} "))).count()
+        }
+
+        fn signals(&self) -> Vec<String> {
+            self.fake.lines().iter().filter_map(|l| l.strip_prefix("signal ")).map(|l| l.rsplit(' ').next().unwrap_or_default().to_string()).collect()
+        }
+
+        fn pid(&self, phase: u8) -> i32 {
+            let line = self.fake.lines().into_iter().rev().find(|l| l.starts_with(&format!("run phase={phase} "))).unwrap();
+            line.split_whitespace().find_map(|w| w.strip_prefix("pid=")).unwrap().parse().unwrap()
+        }
+
+        fn login(&self) -> Result<String, Error> {
+            login_with(&self.site, USER, PASSWORD, Some(&self.route()))
+        }
+
+        fn finish(&self) {
+            self.relay.set_tunnel(None);
+        }
+    }
+
+    fn alive(pid: i32) -> bool {
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn drive(login: &mut openconnect::Login) -> Step {
+        login.next(Duration::from_secs(20))
+    }
+
+    #[test]
+    fn openconnect_version_and_protocols_are_read() {
+        let rig = Rig::new("version", "plain", None, 0);
+        match external::probe(&rig.program()) {
+            Found::Ready { path, version, protocols } => {
+                assert_eq!((path, version), (rig.program(), (9, 12)));
+                assert_eq!(protocols, ["anyconnect", "nc", "gp", "pulse", "f5", "fortinet", "array"]);
+            }
+            other => panic!("{other:?}"),
+        }
+        let old = scratch("old").join("openconnect");
+        std::fs::write(&old, "#!/bin/sh\necho 'OpenConnect version v8.20'\n").unwrap();
+        std::fs::set_permissions(&old, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(matches!(external::probe(&old), Found::TooOld { version: (8, 20), .. }));
+        std::fs::write(&old, "#!/bin/sh\necho 'OpenConnect version v9.12-3-gabc1234'\nsleep 0\n").unwrap();
+        assert!(matches!(external::probe(&old), Found::Ready { version: (9, 12), ref protocols, .. } if protocols.is_empty()));
+        std::fs::write(&old, "#!/bin/sh\necho 'something else'\n").unwrap();
+        assert!(matches!(external::probe(&old), Found::Missing { .. }));
+        assert!(matches!(external::probe(&old.with_file_name("fehlt")), Found::Missing { .. }));
+        let brew = scratch("brew").join("brew");
+        std::fs::write(&brew, "#!/bin/sh\necho \"$HOMEBREW_NO_AUTO_UPDATE $*\" >&2\necho 'Error: kaputt'\nexit 1\n").unwrap();
+        std::fs::set_permissions(&brew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert_eq!(external::install_openconnect(&brew).unwrap_err().to_string(), "Error: kaputt");
+        std::fs::write(&brew, "#!/bin/sh\n[ \"$*\" = \"install openconnect\" ] && [ \"$HOMEBREW_NO_AUTO_UPDATE\" = 1 ]\n").unwrap();
+        external::install_openconnect(&brew).unwrap();
+        assert!(external::install_openconnect(&brew.with_file_name("fehlt")).is_err());
+        assert!(external::OPENCONNECT_GUIDE_MAC.starts_with("https://") && external::OPENCONNECT_GUIDE_LINUX.starts_with("https://"));
+        assert!(Unsupported::AnyConnect.message().contains("AnyConnect"));
+        let started = Instant::now();
+        std::fs::write(&old, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        assert!(matches!(external::probe(&old), Found::Missing { .. }));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn cookie_lines_are_unquoted_like_a_shell() {
+        let cookie = parse_cookie("COOKIE='abc'\\''def'\nHOST='h'\nCONNECT_URL='https://vpn.uni.de/'\nFINGERPRINT='pin-sha256:X='\nRESOLVE='a:1.2.3.4'\nOTHER='x'\n").unwrap();
+        assert_eq!((cookie.cookie.as_str(), cookie.host.as_str(), cookie.connect_url.as_str(), cookie.fingerprint.as_str(), cookie.resolve.as_str()), ("abc'def", "h", "https://vpn.uni.de/", "pin-sha256:X=", "a:1.2.3.4"));
+        assert!(!format!("{cookie:?}").contains("abc"));
+        assert!(parse_cookie("HOST='h'\n").is_none());
+        assert!(parse_cookie("COOKIE=''\nCONNECT_URL='x'\n").is_none());
+    }
+
+    #[test]
+    fn login_through_openconnect_and_download() {
+        let rig = Rig::new("download", "plain", None, 24 << 20);
+        let route = rig.route();
+        let token = login_with(&rig.site, USER, PASSWORD, Some(&route)).unwrap();
+        assert_eq!(token, mock::TOKEN);
+        assert!(rig.relay.running());
+        let client = Client::with_route(rig.site.clone(), token, Some(route.clone()));
+        let listing = client.listing(&AtomicBool::new(false)).unwrap();
+        assert_eq!((listing.courses.len(), listing.files.len()), (2, 7));
+        let dir = scratch("openconnect-download");
+        for file in &listing.files {
+            let started = Instant::now();
+            let path = client.download(file, &dir, &file.name, &AtomicBool::new(false), |_| {}).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), file.size);
+            if file.size == 24 << 20 {
+                eprintln!("24 MiB through OpenConnect in {:?}", started.elapsed());
+            }
+        }
+        assert_eq!(login_with(&rig.site, USER, "falsch", Some(&route)), Err(Error::WrongLogin));
+        let health = rig.relay.health.lock().unwrap().clone();
+        assert!(health.handshake.is_some() && health.problem.is_none() && health.bytes > 0);
+        assert_eq!((rig.runs(1), rig.runs(2)), (1, 1));
+        assert!(test(&rig.access(), &rig.server.address, Some(&rig.relay)).is_ok());
+        assert_eq!(rig.runs(2), 1);
+        rig.finish();
+    }
+
+    #[test]
+    fn group_and_code_are_asked_and_answered() {
+        let rig = Rig::new("ask", "group,code", None, 0);
+        assert!(rig.login().is_err());
+        assert!(matches!(openconnect::pending(), Some(Ask::Group { .. } | Ask::Code { .. })));
+        assert!(trouble(&rig.route()).contains("Code"));
+        assert!(rig.login().is_err());
+        assert_eq!((rig.runs(1), rig.runs(2)), (1, 0));
+        let mut login = openconnect::login(&rig.gateway).unwrap();
+        let Step::Ask(Ask::Group { label, choices }) = drive(&mut login) else { panic!("no group") };
+        assert_eq!((label.as_str(), choices.as_slice()), ("GROUP:", ["Studierende".to_string(), "Mitarbeitende".to_string()].as_slice()));
+        login.answer("Studierende");
+        let Step::Ask(Ask::Code { label }) = drive(&mut login) else { panic!("no code") };
+        assert_eq!(label, "Response");
+        login.answer("123456");
+        let Step::Done(cookie) = drive(&mut login) else { panic!("no cookie") };
+        assert!(cookie.cookie.starts_with("fakecookie-") && cookie.needed_code);
+        assert_eq!((cookie.host.as_str(), cookie.connect_url.as_str(), cookie.fingerprint.as_str()), ("127.0.0.1", "https://vpn.uni-netz.test/", "pin-sha256:FAKEPIN="));
+        drop(login);
+        openconnect::remember(&rig.gateway, cookie);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        assert_eq!((rig.runs(1), rig.runs(2)), (2, 1));
+        let mut wrong = openconnect::login(&rig.gateway).unwrap();
+        assert!(matches!(drive(&mut wrong), Step::Ask(_)));
+        wrong.answer("Studierende");
+        assert!(matches!(drive(&mut wrong), Step::Ask(Ask::Code { .. })));
+        wrong.answer("000000");
+        assert!(matches!(drive(&mut wrong), Step::Failed(Fail::WrongPassword)));
+        rig.finish();
+    }
+
+    #[test]
+    fn a_wrong_password_is_tried_exactly_once() {
+        let rig = Rig::new("wrongpw", "wrongpw", None, 0);
+        let started = Instant::now();
+        assert!(rig.login().is_err());
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::WrongPassword));
+        assert!(trouble(&rig.route()).contains("Passwort"));
+        wait_until(|| !rig.relay.running());
+        assert!(rig.login().is_err());
+        assert!(rig.login().is_err());
+        assert_eq!(rig.runs(1), 1);
+        assert_eq!(rig.runs(2), 0);
+        openconnect::saved(&rig.gateway);
+        assert!(rig.login().is_err());
+        assert_eq!(rig.runs(1), 2);
+        rig.finish();
+    }
+
+    #[test]
+    fn an_unknown_certificate_asks_and_pins() {
+        let rig = Rig::new("cert", "cert", None, 0);
+        let mut login = openconnect::login(&rig.gateway).unwrap();
+        assert_eq!(drive(&mut login), Step::Ask(Ask::Trust { pin: "pin-sha256:FAKEPIN=".into(), changed: false }));
+        drop(login);
+        assert!(rig.login().is_err());
+        assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::NeedsTrust));
+        assert!(trouble(&rig.route()).contains("nicht prüfen"));
+        let pinned = Gateway { pin: "pin-sha256:FAKEPIN=".into(), ..rig.gateway.clone() };
+        let mut login = openconnect::login(&pinned).unwrap();
+        let Step::Done(cookie) = drive(&mut login) else { panic!("not done") };
+        assert!(!cookie.needed_code);
+        drop(login);
+        let line = rig.fake.lines().into_iter().rfind(|l| l.starts_with("run phase=1 ")).unwrap();
+        assert!(line.contains("--servercert pin-sha256:FAKEPIN="), "{line}");
+        rig.finish();
+    }
+
+    #[test]
+    fn hostscan_needs_the_universitys_own_program() {
+        let rig = Rig::new("hostscan", "hostscan", None, 0);
+        let mut login = openconnect::login(&rig.gateway).unwrap();
+        assert_eq!(drive(&mut login), Step::Failed(Fail::VendorOnly));
+        drop(login);
+        assert!(rig.login().is_err());
+        assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::VendorOnly));
+        assert!(trouble(&rig.route()).contains("eigenes VPN-Programm"));
+        rig.finish();
+    }
+
+    #[test]
+    fn a_missing_program_is_one_calm_sentence() {
+        let rig = Rig::new("missing", "plain", None, 0);
+        let gateway = Gateway { server: format!("https://{}/nobody", mock::GATEWAY_HOST), ..rig.gateway.clone() };
+        openconnect::use_in_tests(&gateway.server, Env { program: Some(scratch("none").join("openconnect")), bridge_exe: None });
+        let access = Access::OpenConnect { gateway: gateway.clone() };
+        let route = route_for(&access, Some(&rig.relay)).unwrap();
+        assert!(login_with(&rig.site, USER, PASSWORD, Some(&route)).is_err());
+        assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::ProgramMissing));
+        assert!(trouble(&route).contains("OpenConnect"));
+        assert!(openconnect::login(&gateway).is_err());
+        let off = Gateway { server: "https://vpn.beispiel-uni.example/x".into(), ..gateway };
+        assert_eq!(openconnect::Login::spawn(&rig.program(), &off).err().map(|e| e.kind()), Some(std::io::ErrorKind::PermissionDenied));
+        rig.finish();
+    }
+
+    #[test]
+    fn the_cookie_is_reused_after_idle_and_renewed_when_rejected() {
+        let rig = Rig::new("reuse-code", "code", Some(Duration::from_millis(400)), 0);
+        let mut login = openconnect::login(&rig.gateway).unwrap();
+        let Step::Ask(Ask::Code { .. }) = drive(&mut login) else { panic!("no code") };
+        login.answer("123456");
+        let Step::Done(cookie) = drive(&mut login) else { panic!("no cookie") };
+        drop(login);
+        openconnect::remember(&rig.gateway, cookie);
+        assert_eq!(rig.runs(1), 1);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        wait_until(|| !rig.relay.running());
+        assert_eq!(rig.signals(), ["SIGHUP"]);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        wait_until(|| !rig.relay.running());
+        assert_eq!((rig.runs(1), rig.runs(2), rig.signals()), (1, 2, vec!["SIGHUP".to_string(); 2]));
+        rig.finish();
+
+        let rig = Rig::new("reuse-plain", "plain", Some(Duration::from_millis(400)), 0);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        wait_until(|| !rig.relay.running());
+        assert_eq!(rig.signals(), ["SIGINT"]);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        wait_until(|| !rig.relay.running());
+        assert_eq!((rig.runs(1), rig.runs(2)), (2, 2));
+        rig.finish();
+
+        let rig = Rig::new("reuse-rejected", "plain,rejectcookie-once", Some(Duration::from_millis(400)), 0);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        assert_eq!((rig.runs(1), rig.runs(2)), (2, 2));
+        wait_until(|| !rig.relay.running());
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        assert_eq!((rig.runs(1), rig.runs(2)), (3, 3));
+        rig.finish();
+    }
+
+    #[test]
+    fn no_openconnect_process_survives() {
+        let rig = Rig::new("survive", "plain", None, 0);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        let pid = rig.pid(2);
+        assert!(alive(pid));
+        rig.finish();
+        wait_until(|| !alive(pid));
+        assert_eq!(rig.signals(), ["SIGINT"]);
+
+        let rig = Rig::new("abrupt", "plain", None, 0);
+        let mut login = openconnect::login(&rig.gateway).unwrap();
+        let Step::Done(cookie) = drive(&mut login) else { panic!("no cookie") };
+        drop(login);
+        let door = Door::open_with(Some(&bridge_wrapper())).unwrap();
+        let mut session = openconnect::spawn_tunnel(&rig.program(), &rig.gateway, &cookie, &door).unwrap();
+        let (stream, hello) = rt().block_on(door.accept(Duration::from_secs(20))).unwrap();
+        assert!(hello.link().is_some());
+        assert!(alive(rig.pid(2)));
+        drop(stream);
+        assert!(session.exited(Duration::from_secs(2)));
+        assert_eq!(rig.signals(), ["SIGTERM"]);
+        assert!(!alive(rig.pid(2)));
+        drop(session);
+
+        rig.finish();
+    }
+
+    #[test]
+    fn secrets_never_reach_the_command_line() {
+        for (name, scenario) in [("secrets-plain", "plain"), ("secrets-code", "code")] {
+            let rig = Rig::new(name, scenario, None, 0);
+            if scenario == "code" {
+                let mut login = openconnect::login(&rig.gateway).unwrap();
+                let Step::Ask(Ask::Code { .. }) = drive(&mut login) else { panic!("no code") };
+                login.answer("123456");
+                let Step::Done(cookie) = drive(&mut login) else { panic!("no cookie") };
+                drop(login);
+                openconnect::remember(&rig.gateway, cookie);
+            }
+            assert_eq!(rig.login().unwrap(), mock::TOKEN);
+            rig.finish();
+            wait_until(|| !rig.signals().is_empty());
+            let log = rig.fake.lines().join("\n");
+            let cookies = std::fs::read_to_string(format!("{}.cookies", rig.fake.log.display())).unwrap();
+            assert!(!cookies.trim().is_empty());
+            for secret in ["geheim", "123456", "fakecookie", "student"].into_iter().chain(cookies.lines()) {
+                assert!(!log.contains(secret), "{secret} in {log}");
+            }
+            let phase_one = rig.fake.lines().into_iter().find(|l| l.starts_with("run phase=1 ")).unwrap();
+            assert!(phase_one.ends_with(&format!("--protocol=anyconnect --authenticate --non-inter --passwd-on-stdin --no-external-auth -- {}", rig.gateway.server)), "{phase_one}");
+            let phase_two = rig.fake.lines().into_iter().find(|l| l.starts_with("run phase=2 ")).unwrap();
+            assert!(phase_two.contains("--cookie-on-stdin --servercert pin-sha256:FAKEPIN= --resolve vpn.uni-netz.test:127.0.0.1 --script-tun --script exec \"$SCHRUMBI_BRIDGE_EXE\" --reconnect-timeout 30 -- https://vpn.uni-netz.test/"), "{phase_two}");
+        }
     }
 }

@@ -42,6 +42,18 @@ pub enum Problem {
     NoServer,
     /// The program that carried the tunnel has ended.
     LinkGone,
+    /// OpenConnect is not installed or too old.
+    ProgramMissing,
+    /// The university asks for a code or a choice that only the person can give.
+    NeedsYou,
+    /// The server's certificate is not known yet.
+    NeedsTrust,
+    /// The university refused the name or password.
+    WrongPassword,
+    /// The university only lets its own VPN program sign in.
+    VendorOnly,
+    /// The VPN server did not answer.
+    NoGateway,
 }
 
 /// What the stack knows about its link, for the card and for error texts.
@@ -453,6 +465,7 @@ struct Dial {
 
 /// One running stack and its link.
 pub struct Stack {
+    keep: Vec<Box<dyn Send>>,
     iface: Interface,
     dev: Pipe,
     sockets: SocketSet<'static>,
@@ -492,7 +505,7 @@ fn std_ip(a: IpAddress) -> IpAddr {
 
 /// Whether a connection to `host` must not leave this computer: driven instances and tests only reach loopback.
 pub fn fenced(host: &str) -> bool {
-    !crate::core::moodle::is_loopback(host) && (cfg!(test) || crate::core::drive::fenced("network", host))
+    !crate::core::moodle::is_loopback(host) && !host.eq_ignore_ascii_case(crate::core::moodle::mock::GATEWAY_HOST) && (cfg!(test) || crate::core::drive::fenced("network", host))
 }
 
 async fn resolve(endpoint: &str) -> io::Result<SocketAddr> {
@@ -546,6 +559,7 @@ impl Stack {
         let servers: Vec<IpAddress> = dns_servers.iter().copied().filter(|d| if d.is_ipv4() { v4.is_some() } else { v6.is_some() }).take(4).map(ip).collect();
         let dns = (!servers.is_empty()).then(|| sockets.add(dns::Socket::new(&servers, vec![])));
         let mut stack = Stack {
+            keep: Vec::new(),
             iface,
             dev,
             sockets,
@@ -602,16 +616,20 @@ impl Stack {
         Ok((Stack::build(link, &[address], &[], 1420, Some(serve), Shared::default()), at))
     }
 
+    /// Hands over something that must live exactly as long as this stack, such as the program that carries its link; it is dropped before the link ends.
+    #[cfg(unix)]
+    pub fn keep(&mut self, thing: Box<dyn Send>) {
+        self.keep.push(thing);
+    }
+
     /// The client end on raw IP packets from a program on this computer, framed over `stream`.
     #[cfg(unix)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn packets(stream: tokio::net::UnixStream, addresses: &[(IpAddr, u8)], dns: &[IpAddr], mtu: usize, shared: Shared) -> Stack {
         Stack::build(Link::Packets(PacketLink::new(stream)), addresses, dns, mtu, None, shared)
     }
 
     /// The server end of a test or mock network on raw IP packets: answers names and passes connections on.
     #[cfg(unix)]
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn serve_packets(stream: tokio::net::UnixStream, address: (IpAddr, u8), serve: Serve) -> Stack {
         Stack::build(Link::Packets(PacketLink::new(stream)), &[address], &[], 1420, Some(serve), Shared::default())
     }

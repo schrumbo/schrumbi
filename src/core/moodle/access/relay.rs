@@ -23,7 +23,7 @@ pub type Start = Arc<dyn Fn(Shared) -> Pin<Box<dyn Future<Output = std::io::Resu
 #[derive(Clone)]
 pub enum Tunnel {
     WireGuard(Arc<WireGuard>),
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg_attr(not(unix), allow(dead_code))]
     Start(Start),
 }
 

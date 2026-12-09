@@ -1,6 +1,5 @@
 //! The packet bridge between an external VPN program and Schrumbi: the program hands its "script" a datagram socket of raw IP packets,
 //! Schrumbi's own executable is that script and shuttles the packets over a unix stream to the main process, which feeds them into its stack.
-#![cfg_attr(not(test), allow(dead_code))]
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr};
@@ -184,6 +183,7 @@ pub struct Door {
     path: PathBuf,
     token: String,
     listener: UnixListener,
+    exe: Option<PathBuf>,
 }
 
 /// Addresses with prefix length, name servers and packet size of a tunnel.
@@ -196,7 +196,13 @@ pub struct Hello {
 }
 
 impl Door {
+    #[cfg(test)]
     pub fn open() -> io::Result<Door> {
+        Door::open_with(None)
+    }
+
+    /// Like `open`, with `exe` as the script the VPN program runs instead of this executable.
+    pub fn open_with(exe: Option<&std::path::Path>) -> io::Result<Door> {
         let dir = std::env::temp_dir().join(format!("sb-{}", uuid::Uuid::new_v4().simple().to_string().chars().take(12).collect::<String>()));
         std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
         let path = dir.join("b.sock");
@@ -208,13 +214,13 @@ impl Door {
                 return Err(e);
             }
         };
-        Ok(Door { dir, path, token: uuid::Uuid::new_v4().simple().to_string(), listener })
+        Ok(Door { dir, path, token: uuid::Uuid::new_v4().simple().to_string(), listener, exe: exe.map(PathBuf::from) })
     }
 
     /// The variables to give the VPN program so that its script finds its way back.
     pub fn env(&self) -> Vec<(String, String)> {
         let mut out = vec![(SOCKET_VAR.to_string(), self.path.to_string_lossy().into_owned()), (TOKEN_VAR.to_string(), self.token.clone())];
-        if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.into_os_string().into_string().ok()) {
+        if let Some(exe) = self.exe.clone().or_else(|| std::env::current_exe().ok()).and_then(|e| e.into_os_string().into_string().ok()) {
             out.push((EXE_VAR.to_string(), exe));
         }
         out

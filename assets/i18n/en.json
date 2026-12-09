@@ -2446,5 +2446,16 @@
   "Proxy-Adresse oder Inhalt der WireGuard-Datei": "Proxy address or the contents of the WireGuard file",
   "Gerade ist kein Internet da. Sobald es wieder da ist, klappt es von selbst.": "There is no internet right now. As soon as it is back, this works by itself.",
   "Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal.": "No answer came through the university network just now. Try again in a moment.",
-  "Die Verbindung zum Uni-Netz ist abgebrochen. Schrumbi verbindet beim nächsten Mal neu.": "The connection to the university network dropped. Schrumbi reconnects next time."
+  "Die Verbindung zum Uni-Netz ist abgebrochen. Schrumbi verbindet beim nächsten Mal neu.": "The connection to the university network dropped. Schrumbi reconnects next time.",
+  "%@ über %@": "%@ via %@",
+  "In dieser Datei steht keine Adresse für den VPN-Zugang.": "This file contains no address for the VPN access.",
+  "Die Adresse des VPN-Zugangs in dieser Datei stimmt nicht.": "The address of the VPN access in this file is not valid.",
+  "Für diesen Zugang braucht Schrumbi das Hilfsprogramm OpenConnect.": "For this access Schrumbi needs the helper program OpenConnect.",
+  "Für Moodle fragt deine Uni wieder nach einem Code.": "For Moodle your university is asking for a code again.",
+  "Schrumbi kann nicht prüfen, ob das wirklich der Zugang deiner Uni ist.": "Schrumbi cannot check whether this really is your university's access.",
+  "Benutzername oder Passwort stimmen nicht. Schrumbi versucht es nicht von selbst noch einmal.": "The user name or password is wrong. Schrumbi will not try again by itself.",
+  "Deine Uni verlangt eine Anmeldung, die nur ihr eigenes VPN-Programm kann. Schalte es wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.": "Your university requires a sign-in that only its own VPN program can do. Switch it on as usual and Schrumbi reaches Moodle by itself.",
+  "Der VPN-Zugang deiner Uni antwortet gerade nicht.": "Your university's VPN access is not answering right now.",
+  "Das ist ein Zugang für %@. Unter Windows geht er nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.": "This is an access for %@. On Windows it only works for the whole computer: switch on your university's VPN as usual and Schrumbi reaches Moodle by itself.",
+  "Die Anmeldung hat zu lange gedauert. Versuch es noch einmal.": "Signing in took too long. Try again."
 }
