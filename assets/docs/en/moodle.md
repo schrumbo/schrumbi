@@ -47,3 +47,25 @@ Downloaded files leave the list. When everything is in, it says {ui:Alles gelade
 ````example New version
 Slides 03 (2026-12-09).pdf
 ````
+
+## Through the University Network
+
+Does Moodle only work on campus or with a VPN? Then Schrumbi uses your university's access, for Moodle only. The rest of your computer stays as it is. Below the sign-in or in the menu at the top right: {ui:Über das Uni-Netz verbinden…}.
+
+1. Drag in a WireGuard file, choose one or paste a proxy address.
+2. Click {ui:Verbinden}. Schrumbi checks that Moodle answers and only then saves it.
+
+````example Proxy address
+socks5://proxy.uni-example.edu:1080
+````
+
+| Access | Works |
+|---|---|
+| WireGuard (.conf) | yes, built in |
+| SOCKS5 or HTTP proxy | yes, built in |
+| OpenVPN, Cisco AnyConnect, IPsec | only for the whole computer: turn the VPN on as usual |
+
+- Keys and passwords are kept protected outside your study folder. The file itself is not copied.
+- The connection is only up while Schrumbi talks to Moodle and closes after a quiet minute.
+- {ui:Verbindung testen} checks it any time, {ui:Entfernen} deletes the access.
+- {ui:In Moodle öffnen} starts your browser; it doesn't use this access.

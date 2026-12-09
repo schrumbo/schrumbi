@@ -1,7 +1,12 @@
 //! A small Moodle on 127.0.0.1 for tests and driven instances: sign-in, courses, contents and file downloads.
-use std::collections::HashMap;
+//! With `vpn_only` it sits inside a mock university network and answers only what arrives through its WireGuard server or its proxy.
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use serde_json::{Value, json};
 
@@ -9,6 +14,9 @@ use serde_json::{Value, json};
 pub const TOKEN: &str = "mock0key0123456789abcdef0123456789";
 pub const USER: &str = "student";
 pub const PASSWORD: &str = "geheim";
+/// The Moodle's name inside the mock university network; unknown everywhere else.
+pub const INTERNAL_HOST: &str = "moodle.uni-netz.test";
+const INTERNAL_IP: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
 const BASE_TIME: i64 = 1_765_000_000;
 
 /// What the mock offers.
@@ -22,11 +30,15 @@ pub struct Spec {
     pub no_enrol: bool,
     /// The first file arrives shorter than announced.
     pub short: bool,
+    /// Reachable only through the mock university network.
+    pub vpn_only: bool,
+    /// Size of one extra file in the first course, for throughput runs.
+    pub big: u64,
 }
 
 impl Default for Spec {
     fn default() -> Self {
-        Self { courses: 3, files: 12, blocked: false, no_enrol: false, short: false }
+        Self { courses: 3, files: 12, blocked: false, no_enrol: false, short: false, vpn_only: false, big: 0 }
     }
 }
 
@@ -42,6 +54,8 @@ impl Spec {
             match part.split_once('=') {
                 Some(("courses", n)) => spec.courses = n.parse().unwrap_or(spec.courses).clamp(0, 500),
                 Some(("files", n)) => spec.files = n.parse().unwrap_or(spec.files).min(100_000),
+                Some(("big", n)) => spec.big = n.parse::<u64>().unwrap_or(0).min(4096) << 20,
+                None if part == "vpn-only" => spec.vpn_only = true,
                 None if part == "blocked" => spec.blocked = true,
                 None if part == "noenrol" => spec.no_enrol = true,
                 None if part == "short" => spec.short = true,
@@ -54,14 +68,46 @@ impl Spec {
 
 /// A running mock; it serves until the process ends.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct Server {
     pub address: String,
+    /// Where the Moodle really listens on this computer.
+    pub direct: String,
+    pub network: Option<Network>,
+}
+
+/// The ways into a mock university network.
+#[derive(Clone)]
+pub struct Network {
+    /// A WireGuard file for it.
+    pub wireguard: String,
+    pub socks: String,
+    pub http: String,
+}
+
+impl std::fmt::Debug for Network {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Network").finish_non_exhaustive()
+    }
+}
+
+static ROUTED: Mutex<Option<HashSet<u16>>> = Mutex::new(None);
+
+fn mark_routed(port: u16) {
+    ROUTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(HashSet::new).insert(port);
+}
+
+fn routed(port: u16) -> bool {
+    ROUTED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().is_some_and(|r| r.contains(&port))
 }
 
 pub fn start(spec: Spec) -> std::io::Result<Server> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    let address = format!("http://{}", listener.local_addr()?);
+    let local = listener.local_addr()?;
+    let direct = format!("http://{local}");
+    let address = if spec.vpn_only { format!("http://{INTERNAL_HOST}") } else { direct.clone() };
     let base = address.clone();
+    let only_routed = spec.vpn_only;
     std::thread::Builder::new().name("moodle-mock".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
             let (spec, base) = (spec.clone(), base.clone());
@@ -70,7 +116,128 @@ pub fn start(spec: Spec) -> std::io::Result<Server> {
             });
         }
     })?;
-    Ok(Server { address })
+    let network = if only_routed { Some(network(local)?) } else { None };
+    if let (Some(n), Some(dir)) = (&network, super::super::drive::dir()) {
+        let _ = std::fs::write(dir.join("uni-netz.conf"), &n.wireguard);
+        let _ = std::fs::write(dir.join("uni-proxy.txt"), format!("{}\n{}\n", n.socks, n.http));
+    }
+    Ok(Server { address, direct, network })
+}
+
+fn key_pair() -> (String, String) {
+    let mut bytes = [0u8; 32];
+    bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    let secret = boringtun::x25519::StaticSecret::from(bytes);
+    let public = boringtun::x25519::PublicKey::from(&secret);
+    let b64 = base64::engine::general_purpose::STANDARD;
+    (b64.encode(secret.to_bytes()), b64.encode(public.as_bytes()))
+}
+
+/// Starts a mock university network around the Moodle at `moodle`: a WireGuard server and a proxy on 127.0.0.1,
+/// both letting only the Moodle's internal name through.
+pub fn network(moodle: SocketAddr) -> std::io::Result<Network> {
+    use super::access::stack::{Serve, Stack};
+    let (server_private, server_public) = key_pair();
+    let (client_private, client_public) = key_pair();
+    let preshared = key_pair().0;
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<std::io::Result<(SocketAddr, SocketAddr)>>();
+    let psk = preshared.clone();
+    std::thread::Builder::new().name("moodle-mock-network".into()).spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        rt.block_on(async move {
+            let serve = Serve { listen: 80, forward: moodle, names: HashMap::from([(INTERNAL_HOST.to_string(), INTERNAL_IP)]), routed: Arc::new(mark_routed) };
+            let started = Stack::server(&server_private, &client_public, Some(&psk), (INTERNAL_IP.into(), 24), serve).await;
+            let proxy = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
+            let (stack, udp, proxy) = match (started, proxy) {
+                (Ok((stack, udp)), Ok(proxy)) => (stack, udp, proxy),
+                (Err(e), _) | (_, Err(e)) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
+                }
+            };
+            let Ok(proxy_at) = proxy.local_addr() else { return };
+            let _ = ready_tx.send(Ok((udp, proxy_at)));
+            let (_keep, cmds) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(stack.run(cmds, None));
+            while let Ok((stream, _)) = proxy.accept().await {
+                tokio::spawn(proxy_client(stream, moodle));
+            }
+            drop(_keep);
+        });
+    })?;
+    let (udp, proxy) = ready_rx.recv().map_err(|_| std::io::Error::other("mock network did not start"))??;
+    let wireguard = format!(
+        "# Mock-Uni\r\n[Interface]\r\nPrivateKey = {client_private}\r\nAddress = 10.77.0.2/32, fd77::2/128\r\nDNS = {INTERNAL_IP}\r\n\r\n[Peer]\r\nPublicKey = {server_public}\r\nPresharedKey = {preshared}\r\nEndpoint = {udp}\r\nAllowedIPs = 10.77.0.0/24\r\nPersistentKeepalive = 25\r\n"
+    );
+    Ok(Network { wireguard, socks: format!("socks5://{USER}:{PASSWORD}@{proxy}"), http: format!("http://{USER}:{PASSWORD}@{proxy}") })
+}
+
+async fn proxy_client(mut stream: tokio::net::TcpStream, moodle: SocketAddr) {
+    use super::access::socks::{self, Target, reply};
+    let mut first = [0u8; 1];
+    if stream.peek(&mut first).await.is_err() {
+        return;
+    }
+    let allowed = |host: &str, port: u16| host.eq_ignore_ascii_case(INTERNAL_HOST) && port == 80;
+    if first[0] == 5 {
+        let Ok(target) = socks::accept(&mut stream, Some((USER, PASSWORD))).await else { return };
+        let ok = match &target {
+            Target::Name(h, p) => allowed(h, *p),
+            Target::Ip(_) => false,
+        };
+        if !ok {
+            let _ = socks::send_reply(&mut stream, reply::NOT_ALLOWED).await;
+            return;
+        }
+        let Ok(mut inner) = tokio::net::TcpStream::connect(moodle).await else {
+            let _ = socks::send_reply(&mut stream, reply::REFUSED).await;
+            return;
+        };
+        if let Ok(a) = inner.local_addr() {
+            mark_routed(a.port());
+        }
+        if socks::send_reply(&mut stream, reply::OK).await.is_ok() {
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut inner).await;
+        }
+        return;
+    }
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
+        match stream.read(&mut byte).await {
+            Ok(1) => head.push(byte[0]),
+            _ => return,
+        }
+    }
+    let text = String::from_utf8_lossy(&head).to_string();
+    let mut lines = text.lines();
+    let first_line = lines.next().unwrap_or_default().to_string();
+    let mut parts = first_line.split_whitespace();
+    let (method, target) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+    let expected = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{USER}:{PASSWORD}")));
+    let authorized = lines.any(|l| l.split_once(':').is_some_and(|(k, v)| k.trim().eq_ignore_ascii_case("proxy-authorization") && v.trim() == expected));
+    let (host, port) = target.rsplit_once(':').map_or((target, 0), |(h, p)| (h, p.parse().unwrap_or(0)));
+    let answer: &[u8] = if method != "CONNECT" {
+        b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\n\r\n"
+    } else if !authorized {
+        b"HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"uni\"\r\nContent-Length: 0\r\n\r\n"
+    } else if !allowed(host, port) {
+        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+    } else {
+        b""
+    };
+    if !answer.is_empty() {
+        let _ = stream.write_all(answer).await;
+        return;
+    }
+    let Ok(mut inner) = tokio::net::TcpStream::connect(moodle).await else { return };
+    if let Ok(a) = inner.local_addr() {
+        mark_routed(a.port());
+    }
+    if stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").await.is_ok() {
+        let _ = tokio::io::copy_bidirectional(&mut stream, &mut inner).await;
+    }
 }
 
 fn form(text: &str) -> HashMap<String, String> {
@@ -100,7 +267,8 @@ fn serve(stream: TcpStream, spec: &Spec, base: &str) -> std::io::Result<()> {
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
     let mut params = form(query);
     params.extend(form(&String::from_utf8_lossy(&body)));
-    let (status, kind, bytes) = route(&method, path, &params, spec, base);
+    let outside = spec.vpn_only && !stream.peer_addr().is_ok_and(|a| routed(a.port()));
+    let (status, kind, bytes) = if outside { ("403 Forbidden", "text/html", b"<html>Nur aus dem Uni-Netz</html>".to_vec()) } else { route(&method, path, &params, spec, base) };
     let mut out = stream;
     write!(out, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len())?;
     out.write_all(&bytes)?;
@@ -143,6 +311,7 @@ fn route(method: &str, path: &str, params: &HashMap<String, String>, spec: &Spec
                 None => ("404 Not Found", "text/plain", b"not found".to_vec()),
             }
         }
+        ("GET", "/login/index.php") => ("200 OK", "text/html; charset=utf-8", b"<html><title>Moodle der Beispiel-Uni</title></html>".to_vec()),
         _ => ("404 Not Found", "text/html", b"<html>404</html>".to_vec()),
     }
 }
@@ -194,6 +363,10 @@ fn files(spec: &Spec, base: &str) -> Vec<(usize, usize, Value)> {
             });
             (i, course, entry)
         })
+        .chain((spec.big > 0).then(|| {
+            let i = spec.files;
+            (i, 0, json!({ "type": "file", "filename": "Vorlesungsaufzeichnung.mp4", "filepath": "/", "filesize": spec.big, "fileurl": format!("{base}/webservice/pluginfile.php/{i}/mod_resource/content/1/Vorlesungsaufzeichnung.mp4"), "timecreated": BASE_TIME, "timemodified": BASE_TIME + 60, "mimetype": "video/mp4" }))
+        }))
         .collect()
 }
 

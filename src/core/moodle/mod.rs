@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::i18n::{tr, trf};
 use super::model::{Module, ModuleLink, StudyConfig};
 
+pub mod access;
 pub mod account;
 pub mod mock;
 pub mod record;
@@ -31,6 +32,11 @@ pub fn is_loopback(host: &str) -> bool {
     bare.eq_ignore_ascii_case("localhost") || bare.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Whether plain http is allowed for `host`: on this computer, and for the mock's Moodle inside its mock university network.
+pub fn plain_http_ok(host: &str) -> bool {
+    is_loopback(host) || ((cfg!(test) || super::drive::on()) && host.eq_ignore_ascii_case(mock::INTERNAL_HOST))
+}
+
 impl Site {
     /// The Moodle behind any address the user may paste: the site itself, a course page or the calendar export.
     pub fn parse(address: &str) -> Result<Site, Error> {
@@ -44,7 +50,7 @@ impl Site {
         let host = url.host_str().filter(|h| !h.is_empty() && !h.contains(' ')).ok_or(Error::Address)?.to_string();
         match url.scheme() {
             "https" => {}
-            "http" if is_loopback(&host) => {}
+            "http" if plain_http_ok(&host) => {}
             "http" => return Err(Error::Insecure),
             _ => return Err(Error::Address),
         }
@@ -108,6 +114,8 @@ pub enum Error {
     Cancelled,
     Incomplete,
     File(String),
+    /// The university network or proxy did not let the request through; worded already.
+    Access(String),
 }
 
 impl Error {
@@ -115,6 +123,7 @@ impl Error {
         match self {
             Error::Address => tr("Das sieht nicht nach einer Moodle-Adresse aus, z. B. moodle.uni-beispiel.de."),
             Error::Insecure => tr("Die Adresse muss mit https:// beginnen, damit deine Anmeldung geschützt übertragen wird."),
+            Error::Offline if access::load().is_none() => tr("Moodle ist gerade nicht erreichbar. Geht Moodle bei dir nur im Uni-Netz? Dann hilft „Über das Uni-Netz verbinden“."),
             Error::Offline => tr("Moodle ist gerade nicht erreichbar."),
             Error::WrongLogin => tr("Benutzername oder Passwort stimmen nicht."),
             Error::Blocked => tr("Dein Moodle erlaubt anderen Programmen nicht, Dateien zu laden."),
@@ -124,7 +133,7 @@ impl Error {
             Error::Moodle(m) => trf("Moodle meldet: %@", &[m]),
             Error::Cancelled => tr("Abgebrochen."),
             Error::Incomplete => tr("Die Datei kam nicht vollständig an. Versuche es erneut."),
-            Error::File(m) => m.clone(),
+            Error::File(m) | Error::Access(m) => m.clone(),
         }
     }
 
@@ -136,8 +145,21 @@ impl Error {
 
 /// `text` without the key or anything that looks like one, short enough for one line.
 pub fn scrub(text: &str, secret: &str) -> String {
+    let mut hidden = access::secrets();
+    hidden.push(secret.to_string());
+    scrub_all(text, &hidden)
+}
+
+pub(crate) fn scrub_all(text: &str, secrets: &[String]) -> String {
     static PARAM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)((?:ws|private)?token)=[^&\s"'<>]+"#).expect("token pattern"));
-    let mut out = if secret.len() >= 4 { text.replace(secret, "•••") } else { text.to_string() };
+    let mut out = text.to_string();
+    for hidden in secrets.iter().filter(|s| s.len() >= 4) {
+        out = out.replace(hidden.as_str(), "•••");
+        let encoded: String = url::form_urlencoded::byte_serialize(hidden.as_bytes()).collect();
+        if encoded != *hidden {
+            out = out.replace(&encoded, "•••");
+        }
+    }
     out = PARAM.replace_all(&out, "$1=•••").into_owned();
     if out.chars().count() > 240 {
         out = out.chars().take(240).collect::<String>() + "…";
@@ -377,15 +399,17 @@ pub struct Listing {
     pub missed: Vec<i64>,
 }
 
-fn reachable(site: &Site) -> Result<(), Error> {
-    if !is_loopback(site.host()) && super::drive::fenced("network", site.host()) {
-        return Err(Error::Offline);
+fn reachable(site: &Site, route: Option<&access::Route>) -> Result<(), Error> {
+    match route {
+        Some(r) if r.fenced() => Err(Error::Access(access::trouble(r))),
+        None if access::stack::fenced(site.host()) => Err(Error::Offline),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
-fn agent(read: Duration, secure: bool) -> ureq::Agent {
+pub(crate) fn agent(read: Duration, secure: bool, route: Option<&access::Route>) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .proxy(route.map(|r| r.proxy.clone()))
         .https_only(secure)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(45)))
@@ -397,25 +421,37 @@ fn agent(read: Duration, secure: bool) -> ureq::Agent {
         .into()
 }
 
-fn net(e: ureq::Error, secret: &str) -> Error {
+pub(crate) fn net(e: ureq::Error, secret: &str, route: Option<&access::Route>) -> Error {
+    let denied = match &e {
+        ureq::Error::Io(io) => io.kind() == std::io::ErrorKind::PermissionDenied,
+        ureq::Error::ConnectProxyFailed(reason) => reason.contains(" 407"),
+        _ => false,
+    };
     match e {
+        _ if denied && route.is_some() => Error::Access(tr("Der Proxy lehnt die Anmeldung ab. Prüfe Benutzername und Passwort.")),
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectProxyFailed(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed if route.is_some() => Error::Access(route.map(access::trouble).unwrap_or_default()),
         ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::BodyStalled => Error::Offline,
         ureq::Error::BodyExceedsLimit(_) => Error::Moodle(tr("Die Antwort ist zu groß.")),
         other => Error::Moodle(scrub(&other.to_string(), secret)),
     }
 }
 
-fn post(agent: &ureq::Agent, url: &str, form: &[(&str, &str)], secret: &str) -> Result<(u16, String), Error> {
-    let mut response = agent.post(url).send_form(form.iter().copied()).map_err(|e| net(e, secret))?;
+fn post(agent: &ureq::Agent, url: &str, form: &[(&str, &str)], secret: &str, route: Option<&access::Route>) -> Result<(u16, String), Error> {
+    let mut response = agent.post(url).send_form(form.iter().copied()).map_err(|e| net(e, secret, route))?;
     let status = response.status().as_u16();
-    let body = response.body_mut().with_config().limit(256 << 20).read_to_string().map_err(|e| net(e, secret))?;
+    let body = response.body_mut().with_config().limit(256 << 20).read_to_string().map_err(|e| net(e, secret, route))?;
     Ok((status, body))
 }
 
 /// Signs in with name and password and returns the key Moodle hands out for its app. The password is sent once and kept nowhere.
 pub fn login(site: &Site, user: &str, password: &str) -> Result<String, Error> {
-    reachable(site)?;
-    let (status, body) = post(&agent(Duration::from_secs(30), !is_loopback(site.host())), &site.url("/login/token.php"), &[("username", user.trim()), ("password", password), ("service", "moodle_mobile_app")], password)?;
+    login_with(site, user, password, access::route().as_ref())
+}
+
+/// Like `login`, through `route` or directly.
+pub fn login_with(site: &Site, user: &str, password: &str, route: Option<&access::Route>) -> Result<String, Error> {
+    reachable(site, route)?;
+    let (status, body) = post(&agent(Duration::from_secs(30), !plain_http_ok(site.host()), route), &site.url("/login/token.php"), &[("username", user.trim()), ("password", password), ("service", "moodle_mobile_app")], password, route)?;
     if status == 404 {
         return Err(Error::NotMoodle);
     }
@@ -432,20 +468,26 @@ pub struct Client {
     site: Site,
     token: String,
     agent: ureq::Agent,
+    route: Option<access::Route>,
 }
 
 impl Client {
     pub fn new(site: Site, token: String) -> Self {
-        let agent = agent(Duration::from_secs(45), !is_loopback(site.host()));
-        Self { site, token: token.trim().to_string(), agent }
+        Self::with_route(site, token, access::route())
+    }
+
+    /// A client whose requests take `route`, or go directly.
+    pub fn with_route(site: Site, token: String, route: Option<access::Route>) -> Self {
+        let agent = agent(Duration::from_secs(45), !plain_http_ok(site.host()), route.as_ref());
+        Self { site, token: token.trim().to_string(), agent, route }
     }
 
     /// Calls a web-service function through REST with JSON answers.
     pub fn call(&self, function: &str, params: &[(&str, String)]) -> Result<Value, Error> {
-        reachable(&self.site)?;
+        reachable(&self.site, self.route.as_ref())?;
         let mut form: Vec<(&str, &str)> = vec![("wstoken", self.token.as_str()), ("wsfunction", function), ("moodlewsrestformat", "json")];
         form.extend(params.iter().map(|(k, v)| (*k, v.as_str())));
-        let (status, body) = post(&self.agent, &self.site.url("/webservice/rest/server.php"), &form, &self.token)?;
+        let (status, body) = post(&self.agent, &self.site.url("/webservice/rest/server.php"), &form, &self.token, self.route.as_ref())?;
         match answer(&body, &self.token) {
             Err(Error::NotMoodle) if status == 401 || status == 403 => Err(Error::KeyInvalid),
             other => other,
@@ -527,7 +569,7 @@ impl Client {
     /// Loads `file` into `folder` as `name`: first into a hidden file next to it, which becomes the real one only when complete.
     /// An existing file is never replaced; the new one gets the next free number. Returns where it landed.
     pub fn download(&self, file: &RemoteFile, folder: &Path, name: &str, cancel: &AtomicBool, mut progress: impl FnMut(u64)) -> Result<PathBuf, Error> {
-        reachable(&self.site)?;
+        reachable(&self.site, self.route.as_ref())?;
         let url = self.file_url(&file.url).ok_or_else(|| Error::Moodle(tr("Die Datei liegt auf einem anderen Server.")))?;
         if let Some(problem) = super::text::file_name_problem(name) {
             return Err(Error::File(problem));
@@ -536,7 +578,7 @@ impl Client {
         std::fs::create_dir_all(folder).map_err(io)?;
         let part = folder.join(format!(".{}.{}.schrumbi-part", part_stem(name), uuid::Uuid::new_v4().simple()));
         let result = (|| {
-            let mut response = self.agent.get(&url).call().map_err(|e| net(e, &self.token))?;
+            let mut response = self.agent.get(&url).call().map_err(|e| net(e, &self.token, self.route.as_ref()))?;
             match response.status().as_u16() {
                 404 | 410 => return Err(Error::Gone),
                 401 | 403 => return Err(Error::KeyInvalid),
@@ -545,7 +587,7 @@ impl Client {
             }
             let json = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("application/json"));
             if json && file.mime != "application/json" {
-                let body = response.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| net(e, &self.token))?;
+                let body = response.body_mut().with_config().limit(1 << 20).read_to_string().map_err(|e| net(e, &self.token, self.route.as_ref()))?;
                 answer(&body, &self.token)?;
                 return Err(Error::NotMoodle);
             }
@@ -561,7 +603,7 @@ impl Client {
                     Ok(0) => break,
                     Ok(n) => n,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => return Err(Error::Offline),
+                    Err(_) => return Err(if self.route.is_some() { Error::Access(self.route.as_ref().map(access::trouble).unwrap_or_default()) } else { Error::Offline }),
                 };
                 out.write_all(&buffer[..n]).map_err(io)?;
                 total += n as u64;

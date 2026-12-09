@@ -1,0 +1,204 @@
+//! The local door to the university network: a SOCKS5 server on 127.0.0.1 with a random port and a password only this process knows.
+//! The port stays for the whole run and costs nothing while unused; the network behind it starts on the first connection
+//! and stops after a quiet minute.
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use tokio::sync::{Notify, mpsc, oneshot};
+
+use super::socks::{self, reply};
+use super::stack::{Cmd, Shared, Stack, pump};
+use super::wireguard::WireGuard;
+
+/// How long the network stays up without traffic.
+pub const IDLE: Duration = Duration::from_secs(60);
+
+struct Running {
+    streams: mpsc::UnboundedSender<std::net::TcpStream>,
+    stop: Arc<Notify>,
+}
+
+#[derive(Default)]
+struct State {
+    config: Option<Arc<WireGuard>>,
+    running: Option<Running>,
+    idle: Option<Duration>,
+}
+
+/// The door; one per process.
+pub struct Relay {
+    address: SocketAddr,
+    user: String,
+    password: String,
+    state: Arc<Mutex<State>>,
+    pub health: Shared,
+}
+
+static RELAY: OnceLock<Option<Relay>> = OnceLock::new();
+static TRIAL: OnceLock<Option<Relay>> = OnceLock::new();
+
+fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Relay {
+    /// The door of this process, opened on first use; `None` when no local port could be had.
+    pub fn get() -> Option<&'static Relay> {
+        RELAY.get_or_init(|| Relay::open(None).ok()).as_ref()
+    }
+
+    /// A second door for trying an access before it is saved, so the saved one keeps working meanwhile.
+    pub fn trial() -> Option<&'static Relay> {
+        TRIAL.get_or_init(|| Relay::open(Some(Duration::from_secs(10))).ok()).as_ref()
+    }
+
+    /// A separate door, for tests; `idle` replaces the quiet minute.
+    pub fn open(idle: Option<Duration>) -> std::io::Result<Relay> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let address = listener.local_addr()?;
+        let state = Arc::new(Mutex::new(State { idle, ..State::default() }));
+        let health = Shared::default();
+        let password = uuid::Uuid::new_v4().simple().to_string();
+        let relay = Relay { address, user: "schrumbi".into(), password: password.clone(), state: state.clone(), health: health.clone() };
+        let user = relay.user.clone();
+        std::thread::Builder::new().name("moodle-access".into()).spawn(move || {
+            for stream in listener.incoming().flatten() {
+                dispatch(&state, &health, &user, &password, stream);
+            }
+        })?;
+        Ok(relay)
+    }
+
+    /// What ureq is told to use: name and password ride along, names are resolved inside the network.
+    pub fn proxy_url(&self) -> String {
+        format!("socks5h://{}:{}@{}", self.user, self.password, self.address)
+    }
+
+    pub fn password(&self) -> &str {
+        &self.password
+    }
+
+    /// Uses `config` from the next connection on; a running network with another config stops.
+    pub fn set(&self, config: Option<WireGuard>) {
+        let mut state = lock(&self.state);
+        let config = config.map(Arc::new);
+        if state.config.as_deref() == config.as_deref() {
+            return;
+        }
+        state.config = config;
+        if let Some(r) = state.running.take() {
+            r.stop.notify_one();
+        }
+        let mut h = self.health.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        h.problem = None;
+        h.handshake = None;
+    }
+
+    /// Whether the network is up right now.
+    #[cfg(test)]
+    pub fn running(&self) -> bool {
+        lock(&self.state).running.is_some()
+    }
+}
+
+fn release(s: &mut State, stop: &Arc<Notify>) {
+    if s.running.as_ref().is_some_and(|r| Arc::ptr_eq(&r.stop, stop)) {
+        s.running = None;
+    }
+}
+
+fn dispatch(state: &Arc<Mutex<State>>, health: &Shared, user: &str, password: &str, stream: std::net::TcpStream) {
+    let mut s = lock(state);
+    let Some(config) = s.config.clone() else { return };
+    let stream = match &s.running {
+        Some(r) => match r.streams.send(stream) {
+            Ok(()) => return,
+            Err(e) => e.0,
+        },
+        None => stream,
+    };
+    let (tx, rx) = mpsc::unbounded_channel();
+    let stop = Arc::new(Notify::new());
+    let _ = tx.send(stream);
+    let idle = s.idle.unwrap_or(IDLE);
+    s.running = Some(Running { streams: tx, stop: stop.clone() });
+    let (state, health, auth) = (state.clone(), health.clone(), Arc::new((user.to_string(), password.to_string())));
+    let spawned = std::thread::Builder::new().name("moodle-network".into()).spawn(move || {
+        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+        rt.block_on(serve(config, rx, stop, idle, health, auth, state));
+    });
+    if spawned.is_err() {
+        s.running = None;
+    }
+}
+
+async fn serve(config: Arc<WireGuard>, mut streams: mpsc::UnboundedReceiver<std::net::TcpStream>, stop: Arc<Notify>, idle: Duration, health: Shared, auth: Arc<(String, String)>, state: Arc<Mutex<State>>) {
+    'stack: loop {
+        let (cmds, cmd_rx) = mpsc::unbounded_channel::<Cmd>();
+        let finished = Arc::new(Notify::new());
+        match Stack::client(&config, health.clone()).await {
+            Ok(stack) => {
+                let done = finished.clone();
+                tokio::spawn(async move {
+                    stack.run(cmd_rx, Some(idle)).await;
+                    done.notify_one();
+                });
+            }
+            Err(_) => drop(cmd_rx),
+        }
+        loop {
+            tokio::select! {
+                got = streams.recv() => match got {
+                    Some(stream) => {
+                        tokio::spawn(client(stream, cmds.clone(), auth.clone()));
+                    }
+                    None => return,
+                },
+                _ = finished.notified() => {
+                    let mut s = lock(&state);
+                    if streams.is_empty() {
+                        release(&mut s, &stop);
+                        return;
+                    }
+                    continue 'stack;
+                }
+                _ = stop.notified() => return,
+            }
+            if cmds.is_closed() {
+                let mut s = lock(&state);
+                if streams.is_empty() {
+                    release(&mut s, &stop);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+async fn client(stream: std::net::TcpStream, cmds: mpsc::UnboundedSender<Cmd>, auth: Arc<(String, String)>) {
+    if stream.set_nonblocking(true).is_err() {
+        return;
+    }
+    let Ok(mut stream) = tokio::net::TcpStream::from_std(stream) else { return };
+    let _ = stream.set_nodelay(true);
+    let Ok(Ok(target)) = tokio::time::timeout(Duration::from_secs(10), socks::accept(&mut stream, Some((&auth.0, &auth.1)))).await else { return };
+    let (tx, rx) = oneshot::channel();
+    if cmds.send(Cmd::Dial(target, tx)).is_err() {
+        let _ = socks::send_reply(&mut stream, reply::NETWORK).await;
+        return;
+    }
+    match rx.await {
+        Ok(Ok(lane)) => {
+            if socks::send_reply(&mut stream, reply::OK).await.is_ok() {
+                pump(stream, lane).await;
+            }
+        }
+        Ok(Err(code)) => {
+            let _ = socks::send_reply(&mut stream, code).await;
+        }
+        Err(_) => {
+            let _ = socks::send_reply(&mut stream, reply::FAILURE).await;
+        }
+    }
+}
