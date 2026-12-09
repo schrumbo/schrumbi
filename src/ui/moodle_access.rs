@@ -235,6 +235,8 @@ fn ask_heading(ask: &Ask) -> String {
 /// The sheet: hand over a file or an address, connect, and from then on leave it alone.
 pub struct MoodleAccess {
     paste: Entity<TextareaState>,
+    pasted: String,
+    pending: Option<Detected>,
     user: Entity<InputState>,
     password: Entity<InputState>,
     address: Entity<InputState>,
@@ -282,6 +284,13 @@ pub fn waiting_saved() -> bool {
     signin::pending_saved().is_some()
 }
 
+fn typed_by_hand(before: &str, after: &str) -> bool {
+    let (old, new) = (before.chars().count(), after.chars().count());
+    let head = before.chars().zip(after.chars()).take_while(|(a, b)| a == b).count();
+    let tail = before.chars().rev().zip(after.chars().rev()).take_while(|(a, b)| a == b).count().min(old.min(new) - head);
+    new - head - tail <= 1
+}
+
 /// The quiet line under the sign-in card that leads to the sheet; `attention` stresses it after Moodle was not reachable.
 pub fn entry(address: String, attention: bool, t: &Theme) -> Div {
     let address = Some(address).filter(|a| !a.trim().is_empty());
@@ -297,7 +306,7 @@ pub fn entry(address: String, attention: bool, t: &Theme) -> Div {
 
 impl MoodleAccess {
     fn new(address: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let paste = cx.new(|cx| TextareaState::new(window, cx).placeholder(if cfg!(unix) { tr("vpn.uni-beispiel.de") } else { tr("proxy.uni-beispiel.de:3128") }).auto_grow(2, 6));
+        let paste = cx.new(|cx| TextareaState::new(window, cx).placeholder(if cfg!(unix) { tr("vpn.uni-beispiel.de") } else { tr("proxy.uni-beispiel.de:3128") }).auto_grow(2, 6).submit_on_enter(true));
         let user = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let address_field = cx.new(|cx| InputState::new(window, cx).placeholder(tr("moodle.uni-beispiel.de")));
@@ -308,11 +317,13 @@ impl MoodleAccess {
             _ => {}
         };
         let subs = vec![
-            cx.subscribe(&paste, |p, field, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::Change) {
+            cx.subscribe(&paste, |p, field, e: &InputEvent, cx| match e {
+                InputEvent::Change => {
                     let text = field.read(cx).value().to_string();
                     p.detect_text(text, cx);
                 }
+                InputEvent::PressEnter { shift: false, .. } => p.go_on(cx),
+                _ => {}
             }),
             cx.subscribe(&user, typed),
             cx.subscribe(&password, typed),
@@ -332,6 +343,8 @@ impl MoodleAccess {
         }
         Self {
             paste,
+            pasted: String::new(),
+            pending: None,
             user,
             password,
             address: address_field,
@@ -369,9 +382,14 @@ impl MoodleAccess {
     }
 
     fn detect_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.pasted, text.clone());
+        if before.trim() == text.trim() {
+            return;
+        }
         self.typed += 1;
         self.broken_shown = false;
         self.check = Check::Idle;
+        self.pending = None;
         if text.trim().is_empty() {
             self.candidate = None;
             cx.notify();
@@ -391,8 +409,24 @@ impl MoodleAccess {
                 });
             })
             .detach();
+        } else if typed_by_hand(&before, &text) {
+            self.clear_sign();
+            self.candidate = None;
+            self.pending = Some(found);
+            cx.notify();
+            return;
         }
         self.take(found, cx);
+    }
+
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        if let Some(found) = self.pending.take() {
+            self.take(found, cx);
+        } else if matches!(self.candidate, Some(Detected::Broken(_))) {
+            self.broken_shown = true;
+            self.reveal.note.set(true);
+            cx.notify();
+        }
     }
 
     fn clear_sign(&mut self) {
@@ -467,6 +501,7 @@ impl MoodleAccess {
     }
 
     fn take(&mut self, found: Detected, cx: &mut Context<Self>) {
+        self.pending = None;
         self.clear_sign();
         let ask_address = self.known_address.is_none() && self.address.read(cx).value().trim().is_empty();
         if let Detected::Ready(access) = &found
@@ -538,6 +573,8 @@ impl MoodleAccess {
             if let Detected::Broken(_) = found {
                 self.broken_shown = true;
                 self.take(found, cx);
+            } else {
+                self.pending = Some(found);
             }
         }
         cx.notify();
@@ -1101,7 +1138,9 @@ impl MoodleAccess {
                 if let Some(why) = broken {
                     pane = pane.put(notice(why, icon("info", iconsize::S, t.secondary), t).relative().child(self.reveal.watch::<InputState>(&self.reveal.note, None)));
                 }
-                if self.replacing { pane.act(row().child(tag("moodle-access-keep", tr("Abbrechen"), Button::new("moodle-access-keep").label(tr("Abbrechen")).track_focus(&self.keep).on_click(cx.listener(|p, _, _, cx| p.keep(cx)))))) } else { pane }
+                let next = self.pending.is_some().then(|| tag("moodle-access-next", tr("Weiter"), Button::new("moodle-access-next").primary().label(tr("Weiter")).track_focus(&self.primary).on_click(cx.listener(|p, _, _, cx| p.go_on(cx)))));
+                let keep = self.replacing.then(|| tag("moodle-access-keep", tr("Abbrechen"), Button::new("moodle-access-keep").label(tr("Abbrechen")).track_focus(&self.keep).on_click(cx.listener(|p, _, _, cx| p.keep(cx)))));
+                if next.is_some() || keep.is_some() { pane.act(row().children(next).children(keep)) } else { pane }
             }
         }
     }
@@ -1165,6 +1204,8 @@ impl Render for MoodleAccess {
         }
         if std::mem::take(&mut self.paste_clear) {
             self.paste.update(cx, |s, cx| s.set_value("", window, cx));
+            self.pasted.clear();
+            self.pending = None;
         }
         if std::mem::take(&mut self.code_clear) {
             self.code.update(cx, |s, cx| s.set_value("", window, cx));
@@ -1282,5 +1323,20 @@ impl Render for MoodleAccess {
                     .vertical_scrollbar(&self.reveal.scroll),
             )
             .when(pinned, |d| d.child(div().flex().flex_col().gap(px(space::M)).px(px(space::XL)).pb(px(space::XL)).children(pane.actions).children(slot)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::typed_by_hand;
+
+    #[test]
+    fn typing_is_told_from_pasting() {
+        assert!(typed_by_hand("vpn.u", "vpn.un"));
+        assert!(typed_by_hand("vpn.un", "vpn.u"));
+        assert!(typed_by_hand("vn.uni", "vpn.uni"));
+        assert!(typed_by_hand("aa", "aaa"));
+        assert!(!typed_by_hand("", "vpn.uni-beispiel.de"));
+        assert!(!typed_by_hand("vpn.", "vpn.uni-beispiel.de"));
     }
 }
