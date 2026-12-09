@@ -7,7 +7,7 @@ use gpui_kit::component::Disableable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::motion::{self, Soft};
+use super::motion::Soft;
 use super::quick::Dismissed;
 use super::theme::{Theme, font, iconsize, radius, space, tint};
 use super::widgets::*;
@@ -372,11 +372,6 @@ impl MoodleAccess {
         }
     }
 
-    fn check_reveal(&self, t: &Theme) -> impl IntoElement {
-        let line = self.check_line(t);
-        motion::reveal("moodle-access-check", line.is_some(), line.unwrap_or_else(div))
-    }
-
     fn drop_zone(&self, t: &Theme, cx: &mut Context<Self>) -> Stateful<Div> {
         let accent = t.accent;
         let wash = t.content.blend(accent.opacity(tint::DROP_ZONE));
@@ -420,7 +415,7 @@ impl MoodleAccess {
                 }
                 let failed = matches!(self.check, Check::Failed(_));
                 let first = access::load().is_none();
-                body = body.child(self.check_reveal(t)).child(
+                body = body.children(self.check_line(t)).child(
                     div()
                         .flex()
                         .items_center()
@@ -444,11 +439,10 @@ impl MoodleAccess {
                     Some(Detected::Broken(why)) if self.broken_shown => Some(why.clone()),
                     _ => None,
                 };
-                let shown = broken.is_some();
                 body = body
                     .child(div().flex().flex_col().gap(px(space::XS)).child(self.drop_zone(t, cx)).child(caption(tr("Die Datei bekommst du beim Rechenzentrum deiner Uni."), t)))
                     .child(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(tr("Oder einfügen"))).child(Textarea::new(&self.paste)))
-                    .child(motion::reveal("moodle-access-broken", shown, broken.map_or_else(div, |why| Self::notice(why, "info", t.secondary, t))));
+                    .children(broken.map(|why| Self::notice(why, "info", t.secondary, t)));
                 if self.replacing {
                     body = body.child(div().flex().child(Button::new("moodle-access-keep").label(tr("Abbrechen")).on_click(cx.listener(|p, _, _, cx| {
                         p.replacing = false;
@@ -481,7 +475,7 @@ impl MoodleAccess {
                     .child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(saved.summary())),
             )
             .when(self.known_address.is_none(), |d| d.child(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(tr("Moodle-Adresse"))).child(Input::new(&self.address).disabled(running))))
-            .child(self.check_reveal(t))
+            .children(self.check_line(t))
             .child(
                 div()
                     .flex()
