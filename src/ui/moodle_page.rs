@@ -274,6 +274,13 @@ pub fn with_page(cx: &mut App, f: impl FnOnce(&mut MoodlePage, &mut Context<Mood
     }
 }
 
+/// The Moodle address typed on the sign-in card or used by the account, when the page is open.
+pub fn typed_address(cx: &App) -> Option<String> {
+    let page = PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade))?;
+    let page = page.read(cx);
+    Some(page.account.as_ref().map_or_else(|| page.setup.address.read(cx).value().to_string(), |a| a.site.clone())).filter(|a| !a.trim().is_empty())
+}
+
 /// Whether the Moodle page is open and someone is signed in.
 pub fn signed_in(cx: &App) -> bool {
     PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)).is_some_and(|page| page.read(cx).account.is_some())

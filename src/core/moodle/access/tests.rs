@@ -88,6 +88,10 @@ fn any_handed_over_text_is_recognised() {
         assert!(matches!(detect(bad, None), Detected::Broken(_)), "{bad}");
     }
     assert!(matches!(detect("Lieber Herr Mueller-C,\nanbei ...", None), Detected::Broken(_)));
+    for moodle in ["https://moodle.uni-beispiel.de/course/view.php?id=5", "moodle.uni-beispiel.de", "https://elearning.uni-beispiel.de"] {
+        assert!(matches!(detect(moodle, None), Detected::Broken(ref m) if m.contains("Adresse von Moodle")), "{moodle}");
+    }
+    assert!(matches!(detect("https://www.uni-beispiel.de/it/vpn", None), Detected::Broken(ref m) if m.contains("Webadresse")));
 }
 
 #[test]
@@ -302,7 +306,6 @@ fn a_rejected_key_ends_in_a_calm_sentence_and_the_network_stops_when_quiet() {
     assert!(login_with(&site, USER, PASSWORD, Some(&route)).is_ok());
     assert!(relay.running());
     wait_until(|| !relay.running());
-    assert!(!relay.health.lock().unwrap().running);
     assert!(login_with(&site, USER, PASSWORD, Some(&route)).is_ok());
 }
 

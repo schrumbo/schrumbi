@@ -63,8 +63,11 @@ impl Relay {
         let relay = Relay { address, user: "schrumbi".into(), password: password.clone(), state: state.clone(), health: health.clone() };
         let user = relay.user.clone();
         std::thread::Builder::new().name("moodle-access".into()).spawn(move || {
-            for stream in listener.incoming().flatten() {
-                dispatch(&state, &health, &user, &password, stream);
+            for stream in listener.incoming() {
+                match stream {
+                    Ok(stream) => dispatch(&state, &health, &user, &password, stream),
+                    Err(_) => std::thread::sleep(Duration::from_millis(50)),
+                }
             }
         })?;
         Ok(relay)
@@ -134,44 +137,62 @@ fn dispatch(state: &Arc<Mutex<State>>, health: &Shared, user: &str, password: &s
 }
 
 async fn serve(config: Arc<WireGuard>, mut streams: mpsc::UnboundedReceiver<std::net::TcpStream>, stop: Arc<Notify>, idle: Duration, health: Shared, auth: Arc<(String, String)>, state: Arc<Mutex<State>>) {
-    'stack: loop {
+    let mut tasks = tokio::task::JoinSet::new();
+    let mut waiting: Vec<std::net::TcpStream> = Vec::new();
+    loop {
         let (cmds, cmd_rx) = mpsc::unbounded_channel::<Cmd>();
         let finished = Arc::new(Notify::new());
-        match Stack::client(&config, health.clone()).await {
+        let up = match Stack::client(&config, health.clone()).await {
             Ok(stack) => {
                 let done = finished.clone();
                 tokio::spawn(async move {
                     stack.run(cmd_rx, Some(idle)).await;
                     done.notify_one();
                 });
+                true
             }
-            Err(_) => drop(cmd_rx),
+            Err(_) => {
+                drop(cmd_rx);
+                false
+            }
+        };
+        for stream in waiting.drain(..) {
+            tasks.spawn(client(stream, cmds.clone(), auth.clone()));
         }
+        if up {
+            loop {
+                tokio::select! {
+                    got = streams.recv() => match got {
+                        Some(stream) if cmds.is_closed() => {
+                            waiting.push(stream);
+                            break;
+                        }
+                        Some(stream) => {
+                            tasks.spawn(client(stream, cmds.clone(), auth.clone()));
+                        }
+                        None => return,
+                    },
+                    Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
+                    _ = finished.notified() => break,
+                    _ = stop.notified() => return,
+                }
+            }
+        }
+        drop(cmds);
         loop {
             tokio::select! {
-                got = streams.recv() => match got {
-                    Some(stream) => {
-                        tokio::spawn(client(stream, cmds.clone(), auth.clone()));
-                    }
-                    None => return,
-                },
-                _ = finished.notified() => {
-                    let mut s = lock(&state);
-                    if streams.is_empty() {
-                        release(&mut s, &stop);
-                        return;
-                    }
-                    continue 'stack;
-                }
+                next = tasks.join_next() => if next.is_none() { break },
                 _ = stop.notified() => return,
             }
-            if cmds.is_closed() {
-                let mut s = lock(&state);
-                if streams.is_empty() {
-                    release(&mut s, &stop);
-                    return;
-                }
-            }
+        }
+        let mut s = lock(&state);
+        if waiting.is_empty() && streams.is_empty() {
+            release(&mut s, &stop);
+            return;
+        }
+        drop(s);
+        while let Ok(stream) = streams.try_recv() {
+            waiting.push(stream);
         }
     }
 }

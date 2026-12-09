@@ -52,6 +52,8 @@ pub(crate) fn save_to(path: &Path, account: &Account) -> std::io::Result<()> {
 
 /// Writes `bytes` to `path` in one step, readable only by this user; a half-written file never takes its place.
 pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

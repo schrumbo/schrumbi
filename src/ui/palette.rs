@@ -115,7 +115,7 @@ fn commands(cx: &App) -> Vec<Command> {
         add(&go, S::GoNotes.label(), "book-open", keys(S::GoNotes), Run::Action(Box::new(app::GoNotes)));
         add(&go, S::GoCards.label(), "layers", keys(S::GoCards), Run::Action(Box::new(app::GoCards)));
         add(&go, S::GoMoodle.label(), "cloud-download", keys(S::GoMoodle), Run::Action(Box::new(app::GoMoodle)));
-        add(&tr("Moodle"), tr("Moodle über das Uni-Netz verbinden…"), "shield-check", None, Run::WindowCall(Rc::new(|window, cx| super::moodle_access::open(None, window, cx))));
+        add(&tr("Moodle"), tr("Moodle über das Uni-Netz verbinden…"), "shield-check", None, Run::WindowCall(Rc::new(|window, cx| super::moodle_access::open(super::moodle_page::typed_address(cx), window, cx))));
         if super::moodle_page::signed_in(cx) {
             let moodle = tr("Moodle");
             let on_page = |f: fn(&mut super::moodle_page::MoodlePage, &mut gpui_kit::Context<super::moodle_page::MoodlePage>)| {

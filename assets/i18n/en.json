@@ -2391,5 +2391,9 @@
   "Das Uni-Netz ist nicht erreichbar. Prüfe die Datei, vielleicht ist sie abgelaufen.": "The university network can't be reached. Check the file, it may have expired.",
   "Schrumbi konnte keinen Zugang öffnen.": "Schrumbi couldn't open the access.",
   "Moodle ist gerade nicht erreichbar. Geht Moodle bei dir nur im Uni-Netz? Dann hilft „Über das Uni-Netz verbinden“.": "Moodle can't be reached right now. Does your Moodle only work on the university network? Then “Connect through the university network” helps.",
-  "Der Proxy lehnt die Anmeldung ab. Prüfe Benutzername und Passwort.": "The proxy refuses the sign-in. Check user name and password."
+  "Der Proxy lehnt die Anmeldung ab. Prüfe Benutzername und Passwort.": "The proxy refuses the sign-in. Check user name and password.",
+  "Die Datei bekommst du beim Rechenzentrum deiner Uni.": "Your university's IT service gives you the file.",
+  "Das ist die Adresse von Moodle. Hier gehört der Zugang deiner Uni hin: eine WireGuard-Datei oder eine Proxy-Adresse.": "This is the address of Moodle. This place needs your university's access: a WireGuard file or a proxy address.",
+  "Das ist eine Webadresse, keine Proxy-Adresse. Eine Proxy-Adresse sieht so aus: proxy.uni-beispiel.de:3128.": "This is a web address, not a proxy address. A proxy address looks like this: proxy.uni-example.edu:3128.",
+  "Proxy-Adresse oder Inhalt der WireGuard-Datei": "Proxy address or the contents of the WireGuard file"
 }

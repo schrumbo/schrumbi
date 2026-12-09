@@ -149,6 +149,17 @@ pub enum Detected {
     Broken(String),
 }
 
+fn web_address(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
+    let host = rest.unwrap_or(&lower).split(['/', '?', '#', ':', '@']).next().unwrap_or_default();
+    let path = rest.and_then(|r| r.find(['/', '?', '#']).map(|i| r.get(i..).unwrap_or_default())).unwrap_or_default();
+    if host.split(['.', '-']).any(|part| part == "moodle" || part == "elearning" || part == "lms") {
+        return Some(tr("Das ist die Adresse von Moodle. Hier gehört der Zugang deiner Uni hin: eine WireGuard-Datei oder eine Proxy-Adresse."));
+    }
+    (rest.is_some() && !matches!(path, "" | "/")).then(|| tr("Das ist eine Webadresse, keine Proxy-Adresse. Eine Proxy-Adresse sieht so aus: proxy.uni-beispiel.de:3128."))
+}
+
 fn proxy_from(text: &str) -> Option<Result<Proxy, String>> {
     let t = text.trim();
     let lower = t.to_ascii_lowercase();
@@ -231,6 +242,9 @@ pub fn detect(text: &str, file_name: Option<&str>) -> Detected {
         return Detected::Unsupported(Unsupported::Ipsec);
     }
     if !text.trim().contains('\n') {
+        if let Some(sentence) = web_address(text.trim()) {
+            return Detected::Broken(sentence);
+        }
         match proxy_from(text) {
             Some(Ok(proxy)) => return Detected::Ready(Access::Proxy { proxy }),
             Some(Err(e)) => return Detected::Broken(e),
@@ -288,6 +302,7 @@ pub(crate) fn load_from(path: &Path) -> Option<Access> {
 /// Keeps `access` next to the Moodle key, readable only by this user, and uses it from the next request on.
 pub fn save(access: &Access) -> std::io::Result<()> {
     save_at(&file().ok_or_else(|| std::io::Error::other("no settings folder"))?, access)?;
+    *REMOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     *current() = Some(Some(access.clone()));
     apply(Some(access));
     Ok(())
@@ -295,6 +310,10 @@ pub fn save(access: &Access) -> std::io::Result<()> {
 
 /// Deletes the saved access with its keys and passwords; Moodle is reached directly again.
 pub fn forget() -> std::io::Result<()> {
+    let old = load();
+    if old.is_some() {
+        *REMOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = old;
+    }
     *current() = Some(None);
     apply(None);
     file().map_or(Ok(()), |f| forget_at(&f))
@@ -329,18 +348,24 @@ pub fn secrets() -> Vec<String> {
 }
 
 static RELAY_SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static REMOVED: Mutex<Option<Access>> = Mutex::new(None);
+
+/// The access removed last in this run, so it can be put back.
+pub fn removed() -> Option<Access> {
+    REMOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
 
 /// How Moodle requests leave this computer while an access is set.
 #[derive(Clone)]
 pub struct Route {
     pub proxy: ureq::Proxy,
     outer: String,
-    wireguard: bool,
+    health: Option<stack::Shared>,
 }
 
 impl std::fmt::Debug for Route {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Route").field("outer", &self.outer).field("wireguard", &self.wireguard).finish_non_exhaustive()
+        f.debug_struct("Route").field("outer", &self.outer).field("wireguard", &self.health.is_some()).finish_non_exhaustive()
     }
 }
 
@@ -354,7 +379,7 @@ impl Route {
 /// The way for `access`, starting the local door for WireGuard; `None` when no local port could be had.
 pub fn route_for(access: &Access, relay: Option<&relay::Relay>) -> Option<Route> {
     match access {
-        Access::Proxy { proxy } => Some(Route { proxy: ureq::Proxy::new(&proxy.url()).ok()?, outer: access.outer_host(), wireguard: false }),
+        Access::Proxy { proxy } => Some(Route { proxy: ureq::Proxy::new(&proxy.url()).ok()?, outer: access.outer_host(), health: None }),
         Access::WireGuard { config, .. } => {
             let relay = relay?;
             relay.set(Some(config.clone()));
@@ -362,7 +387,7 @@ pub fn route_for(access: &Access, relay: Option<&relay::Relay>) -> Option<Route>
             if !seen.iter().any(|p| p == relay.password()) {
                 seen.push(relay.password().to_string());
             }
-            Some(Route { proxy: ureq::Proxy::new(&relay.proxy_url()).ok()?, outer: access.outer_host(), wireguard: true })
+            Some(Route { proxy: ureq::Proxy::new(&relay.proxy_url()).ok()?, outer: access.outer_host(), health: Some(relay.health.clone()) })
         }
     }
 }
@@ -375,15 +400,15 @@ pub fn route() -> Option<Route> {
 
 /// The plain sentence for a request that did not get through the access.
 pub fn trouble(route: &Route) -> String {
-    if !route.wireguard {
+    let Some(health) = &route.health else {
         return tr("Der Proxy antwortet nicht. Prüfe die Adresse.");
-    }
-    let problem = relay::Relay::get().and_then(|r| r.health.lock().unwrap_or_else(std::sync::PoisonError::into_inner).problem);
+    };
+    let problem = health.lock().unwrap_or_else(std::sync::PoisonError::into_inner).problem;
     match problem {
         Some(stack::Problem::UnknownName) => tr("Das Uni-Netz ist erreichbar, aber diese Moodle-Adresse kennt es nicht."),
-        Some(stack::Problem::NoAnswer) => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
         Some(stack::Problem::NoServer) => tr("Das Uni-Netz ist nicht erreichbar: Den Server aus der Datei gibt es nicht. Prüfe die Datei."),
-        _ => tr("Das Uni-Netz ist nicht erreichbar. Prüfe die Datei, vielleicht ist sie abgelaufen."),
+        Some(stack::Problem::NoHandshake) => tr("Das Uni-Netz ist nicht erreichbar. Prüfe die Datei, vielleicht ist sie abgelaufen."),
+        Some(stack::Problem::NoAnswer) | None => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
     }
 }
 
@@ -399,6 +424,9 @@ pub fn test(access: &Access, address: &str, relay: Option<&relay::Relay>) -> Res
     let route = route_for(access, relay).ok_or_else(|| tr("Schrumbi konnte keinen Zugang öffnen."))?;
     if route.fenced() {
         return Err(trouble(&route));
+    }
+    if super::site_fenced(&site) {
+        return Err(super::Error::Offline.message());
     }
     let agent = super::agent(Duration::from_secs(20), !super::plain_http_ok(site.host()), Some(&route));
     match agent.get(&site.url("/login/index.php")).call() {

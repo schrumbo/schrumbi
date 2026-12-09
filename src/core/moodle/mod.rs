@@ -399,9 +399,15 @@ pub struct Listing {
     pub missed: Vec<i64>,
 }
 
+/// Whether a driven instance or a test must not reach this Moodle, whatever way it takes.
+pub(crate) fn site_fenced(site: &Site) -> bool {
+    access::stack::fenced(site.host()) && !site.host().eq_ignore_ascii_case(mock::INTERNAL_HOST)
+}
+
 fn reachable(site: &Site, route: Option<&access::Route>) -> Result<(), Error> {
     match route {
         Some(r) if r.fenced() => Err(Error::Access(access::trouble(r))),
+        Some(_) if site_fenced(site) => Err(Error::Offline),
         None if access::stack::fenced(site.host()) => Err(Error::Offline),
         _ => Ok(()),
     }

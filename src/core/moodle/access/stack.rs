@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use boringtun::noise::{Tunn, TunnResult};
 use boringtun::x25519;
@@ -27,6 +27,7 @@ const LANES: usize = 8;
 const DIAL: Duration = Duration::from_secs(9);
 const HANDSHAKE: Duration = Duration::from_secs(8);
 const SLEPT: Duration = Duration::from_secs(20);
+const QUIET: Duration = Duration::from_secs(15);
 
 /// Why a connection through the university network did not come about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +48,6 @@ pub struct Health {
     pub handshake: Option<Instant>,
     pub problem: Option<Problem>,
     pub bytes: u64,
-    pub running: bool,
 }
 
 pub type Shared = Arc<Mutex<Health>>;
@@ -499,7 +499,7 @@ impl Stack {
                 }
                 Stage::Connecting(h) => {
                     let state = self.sockets.get::<tcp::Socket>(h).state();
-                    if state == tcp::State::Established {
+                    if matches!(state, tcp::State::Established | tcp::State::FinWait1 | tcp::State::FinWait2 | tcp::State::CloseWait | tcp::State::Closing | tcp::State::LastAck | tcp::State::TimeWait) {
                         let (lane, conn) = lane_pair(&self.wake);
                         match d.reply.send(Ok(lane)) {
                             Ok(()) => {
@@ -673,41 +673,46 @@ impl Stack {
         {
             self.link.udp = udp;
             self.link.endpoint = Some(to);
+            self.link.outgoing(&[]);
         }
     }
 
     /// Serves until it has been idle for `idle`, or forever for `None`. Stops when `cmds` closes.
     pub async fn run(mut self, mut cmds: mpsc::UnboundedReceiver<Cmd>, idle: Option<Duration>) {
-        health(&self.shared, |h| h.running = true);
         let wake = self.wake.clone();
         let mut buf = vec![0u8; 65_600];
         let mut last_tick = Instant::now();
-        let mut last_loop = Instant::now();
-        let mut asked = None::<Instant>;
+        let mut last_loop = (Instant::now(), SystemTime::now());
+        let mut heard = Instant::now();
+        let mut busy_since = None::<Instant>;
+        let mut rebound = Instant::now();
         loop {
             self.poll();
             let now = Instant::now();
-            if now.duration_since(last_loop) > SLEPT {
+            let wall = SystemTime::now().duration_since(last_loop.1).unwrap_or_default();
+            if now.duration_since(last_loop.0) > SLEPT || wall.saturating_sub(now.duration_since(last_loop.0)) > SLEPT {
+                rebound = now;
                 self.rebind().await;
             }
-            last_loop = now;
+            last_loop = (now, SystemTime::now());
             if now.duration_since(last_tick) >= TICK {
                 self.link.tick();
                 last_tick = now;
-                if self.handshaken() {
-                    asked = None;
-                    health(&self.shared, |h| h.handshake = Some(now));
-                } else if self.busy() {
-                    let since = *asked.get_or_insert(now);
-                    if now.duration_since(since) > HANDSHAKE {
-                        asked = Some(now);
+                if self.busy() {
+                    let since = *busy_since.get_or_insert(now);
+                    let limit = if self.handshaken() { QUIET } else { HANDSHAKE };
+                    if now.duration_since(heard.max(since)) > limit && now.duration_since(rebound) > limit {
+                        rebound = now;
                         self.rebind().await;
                     }
+                } else {
+                    busy_since = None;
                 }
                 self.poll();
             }
             if let Some(idle) = idle
                 && !self.busy()
+                && cmds.is_empty()
                 && now.duration_since(self.traffic) > idle
             {
                 break;
@@ -718,6 +723,7 @@ impl Stack {
             tokio::select! {
                 got = udp.recv_from(&mut buf) => {
                     if let Ok((n, from)) = got {
+                        heard = Instant::now();
                         let mut got = if self.link.incoming(from, &buf[..n], &mut self.dev.rx) { n as u64 } else { 0 };
                         while let Ok((n, from)) = self.link.udp.try_recv_from(&mut buf) {
                             if self.link.incoming(from, &buf[..n], &mut self.dev.rx) {
@@ -746,7 +752,6 @@ impl Stack {
         for d in std::mem::take(&mut self.dials) {
             let _ = d.reply.send(Err(reply::NETWORK));
         }
-        health(&self.shared, |h| h.running = false);
     }
 }
 
