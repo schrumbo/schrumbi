@@ -73,7 +73,7 @@ impl std::fmt::Debug for Cookie {
 }
 
 static COOKIES: Mutex<Option<HashMap<String, Cookie>>> = Mutex::new(None);
-static PENDING: Mutex<Option<Ask>> = Mutex::new(None);
+static PENDING: Mutex<Vec<(Gateway, Ask)>> = Mutex::new(Vec::new());
 static BLOCKED: Mutex<Vec<(Gateway, Problem)>> = Mutex::new(Vec::new());
 static STARTS: Mutex<Vec<(Gateway, Start)>> = Mutex::new(Vec::new());
 static RETRIES: Mutex<Vec<(Gateway, Instant)>> = Mutex::new(Vec::new());
@@ -97,14 +97,23 @@ pub(crate) fn forget(server: &str) {
 }
 
 /// What the university asked for that only the person can answer, when a silent start ran into it.
-pub fn pending() -> Option<Ask> {
-    locked(&PENDING).clone()
+pub fn pending(gateway: &Gateway) -> Option<Ask> {
+    locked(&PENDING).iter().find(|(k, _)| k == gateway).map(|(_, ask)| ask.clone())
+}
+
+fn answered(gateway: &Gateway) {
+    locked(&PENDING).retain(|(k, _)| k != gateway);
+}
+
+fn asked(gateway: &Gateway, ask: Ask) {
+    answered(gateway);
+    locked(&PENDING).push((gateway.clone(), ask));
 }
 
 /// Keeps a cookie from an interactive login, so the next start goes straight to the tunnel.
 pub fn remember(gateway: &Gateway, cookie: Cookie) {
     put(&gateway.server, cookie);
-    *locked(&PENDING) = None;
+    answered(gateway);
     locked(&BLOCKED).retain(|(g, _)| g != gateway);
     locked(&RETRIES).retain(|(g, _)| g != gateway);
 }
@@ -113,7 +122,7 @@ pub fn remember(gateway: &Gateway, cookie: Cookie) {
 pub(crate) fn saved(gateway: &Gateway) {
     locked(&BLOCKED).retain(|(g, _)| g != gateway);
     locked(&RETRIES).retain(|(g, _)| g != gateway);
-    *locked(&PENDING) = None;
+    answered(gateway);
 }
 
 fn retry_later(gateway: &Gateway) {
@@ -478,11 +487,11 @@ fn problem_of(step: Step, gateway: &Gateway) -> Result<Cookie, Problem> {
     let problem = match step {
         Step::Done(cookie) => return Ok(cookie),
         Step::Ask(ask @ (Ask::Code { .. } | Ask::Group { .. })) => {
-            *locked(&PENDING) = Some(ask);
+            asked(gateway, ask);
             Problem::NeedsYou
         }
         Step::Ask(ask @ Ask::Trust { .. }) => {
-            *locked(&PENDING) = Some(ask);
+            asked(gateway, ask);
             Problem::NeedsTrust
         }
         Step::Failed(Fail::WrongPassword) => Problem::WrongPassword,
@@ -658,7 +667,7 @@ async fn bring_up(gateway: Gateway, env: Env, shared: Shared) -> io::Result<Stac
                 let mut stack = Stack::packets(stream, &addresses, &dns, mtu, shared.clone());
                 stack.keep(Box::new(tunnel));
                 shared.lock().unwrap_or_else(PoisonError::into_inner).problem = None;
-                *locked(&PENDING) = None;
+                answered(&gateway);
                 return Ok(stack);
             }
             Came::Rejected if !renewed => {

@@ -708,11 +708,14 @@ mod tests {
     fn a_change_from_another_running_copy_is_kept() {
         super::update(|p| p.tips_last = "vorher".into());
         let file = super::settings_file().unwrap();
-        let mut other: super::Prefs = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        other.tips_last = "andere Kopie".into();
-        std::fs::write(&file, serde_json::to_vec_pretty(&other).unwrap()).unwrap();
-        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3);
-        std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        {
+            let _writing = super::WRITE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut other: super::Prefs = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            other.tips_last = "andere Kopie".into();
+            std::fs::write(&file, serde_json::to_vec_pretty(&other).unwrap()).unwrap();
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(later).unwrap();
+        }
         super::update(|p| p.tips_enabled = !p.tips_enabled);
         let disk: super::Prefs = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(disk.tips_last, "andere Kopie");

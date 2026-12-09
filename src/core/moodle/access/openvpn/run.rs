@@ -40,7 +40,7 @@ pub enum Step {
     Done,
 }
 
-static PENDING: Mutex<Option<Ask>> = Mutex::new(None);
+static PENDING: Mutex<Vec<(OpenVpn, Ask)>> = Mutex::new(Vec::new());
 static BLOCKED: Mutex<Vec<(OpenVpn, Problem)>> = Mutex::new(Vec::new());
 static STARTS: Mutex<Vec<(OpenVpn, Start)>> = Mutex::new(Vec::new());
 static KEPT: Mutex<Vec<(u64, OpenVpn, Session)>> = Mutex::new(Vec::new());
@@ -52,15 +52,24 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 /// What the university asked for that only the person can answer, when a silent start ran into it.
-pub fn pending() -> Option<Ask> {
-    locked(&PENDING).clone()
+pub fn pending(vpn: &OpenVpn) -> Option<Ask> {
+    locked(&PENDING).iter().find(|(k, _)| k == vpn).map(|(_, ask)| ask.clone())
+}
+
+fn answered(vpn: &OpenVpn) {
+    locked(&PENDING).retain(|(k, _)| k != vpn);
+}
+
+fn asked(vpn: &OpenVpn, ask: Ask) {
+    answered(vpn);
+    locked(&PENDING).push((vpn.clone(), ask));
 }
 
 /// The access was saved again: what stopped a silent start may be tried once more.
 pub(crate) fn saved(vpn: &OpenVpn) {
     locked(&BLOCKED).retain(|(v, _)| v != vpn);
     locked(&RETRIES).retain(|(v, _)| v != vpn);
-    *locked(&PENDING) = None;
+    answered(vpn);
 }
 
 fn retry_later(vpn: &OpenVpn) {
@@ -630,7 +639,7 @@ fn silent(vpn: &OpenVpn, program: &Path, bridge_exe: Option<&Path>) -> Result<Se
     let problem = match step {
         Step::Done => return Ok(session),
         Step::Ask(ask) => {
-            *locked(&PENDING) = Some(ask);
+            asked(vpn, ask);
             Problem::NeedsYou
         }
         Step::Failed(Fail::WrongPassword) => Problem::WrongPassword,
@@ -690,7 +699,7 @@ async fn bring_up(vpn: OpenVpn, env: Env, shared: Shared) -> io::Result<Stack> {
     let mut stack = Stack::packets(stream, &addresses, &dns, mtu, shared.clone());
     stack.keep(Box::new(process));
     shared.lock().unwrap_or_else(PoisonError::into_inner).problem = None;
-    *locked(&PENDING) = None;
+    answered(&vpn);
     Ok(stack)
 }
 
