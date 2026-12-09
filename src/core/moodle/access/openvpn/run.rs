@@ -7,7 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -30,6 +30,7 @@ const SILENT: Duration = Duration::from_secs(60);
 const BRIDGE: Duration = Duration::from_secs(60);
 const KEPT_FOR: Duration = Duration::from_secs(120);
 const LINE_LIMIT: u64 = 64 * 1024;
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// What a login does next.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +46,7 @@ static BLOCKED: Mutex<Vec<(OpenVpn, Problem)>> = Mutex::new(Vec::new());
 static STARTS: Mutex<Vec<(OpenVpn, Start)>> = Mutex::new(Vec::new());
 static KEPT: Mutex<Vec<(u64, OpenVpn, Session)>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
+static RETRIES: Mutex<Vec<(OpenVpn, Instant)>> = Mutex::new(Vec::new());
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -58,7 +60,20 @@ pub fn pending() -> Option<Ask> {
 /// The access was saved again: what stopped a silent start may be tried once more.
 pub(crate) fn saved(vpn: &OpenVpn) {
     locked(&BLOCKED).retain(|(v, _)| v != vpn);
+    locked(&RETRIES).retain(|(v, _)| v != vpn);
     *locked(&PENDING) = None;
+}
+
+fn retry_later(vpn: &OpenVpn) {
+    let mut retries = locked(&RETRIES);
+    retries.retain(|(v, at)| v != vpn && at.elapsed() < RETRY_AFTER);
+    retries.push((vpn.clone(), Instant::now()));
+}
+
+fn retry_waits(vpn: &OpenVpn) -> bool {
+    let mut retries = locked(&RETRIES);
+    retries.retain(|(_, at)| at.elapsed() < RETRY_AFTER);
+    retries.iter().any(|(v, _)| v == vpn)
 }
 
 /// Keeps a connected session from an interactive login for two minutes, so the next start uses it instead of asking for a code again.
@@ -134,18 +149,24 @@ enum Event {
     Closed,
 }
 
-fn read_management(stream: UnixStream, to: mpsc::Sender<Event>) {
+fn read_management(stream: UnixStream, to: mpsc::Sender<Event>, running: Arc<AtomicBool>, mut writer: UnixStream) {
     std::thread::spawn(move || {
         let mut reader = std::io::BufReader::new(stream);
         let mut buf = Vec::new();
         let mut listening = true;
+        let mut ended = false;
         loop {
             buf.clear();
             match (&mut reader).take(LINE_LIMIT).read_until(b'\n', &mut buf) {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {
                     let text = String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']).to_string();
-                    if listening && to.send(Event::Line(text)).is_err() {
+                    if running.load(Ordering::SeqCst) {
+                        if !ended && text.starts_with(">PASSWORD:Need 'Auth'") {
+                            ended = true;
+                            let _ = writer.write_all(b"signal SIGTERM\n").and_then(|()| writer.flush());
+                        }
+                    } else if listening && to.send(Event::Line(text)).is_err() {
                         listening = false;
                     }
                 }
@@ -157,10 +178,11 @@ fn read_management(stream: UnixStream, to: mpsc::Sender<Event>) {
 
 /// The OpenVPN program with its management connection. Dropping it ends the program and removes its private folder.
 struct Process {
-    child: Child,
+    child: Option<Child>,
     writer: Option<UnixStream>,
     dir: PathBuf,
     lines: Arc<Mutex<VecDeque<String>>>,
+    running: Arc<AtomicBool>,
 }
 
 impl Process {
@@ -173,23 +195,24 @@ impl Process {
     }
 
     fn exited(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(Some(_)))
+        self.child.as_mut().is_none_or(|c| matches!(c.try_wait(), Ok(Some(_))))
     }
 
-    fn terminate(&mut self) {
+    /// Asks the program to end and removes its folder; the program is still to be waited for.
+    fn release(&mut self) -> Option<Child> {
         if let Some(writer) = self.writer.take() {
             let mut out = &writer;
             let _ = out.write_all(b"signal SIGTERM\n").and_then(|()| out.flush());
             let _ = writer.shutdown(std::net::Shutdown::Both);
         }
-        let until = Instant::now() + Duration::from_secs(2);
-        while !self.exited() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        if !self.exited() {
-            stop(&mut self.child, libc::SIGKILL, Duration::from_millis(500));
-        }
         let _ = std::fs::remove_dir_all(&self.dir);
+        self.child.take()
+    }
+
+    fn terminate(&mut self) {
+        if let Some(mut child) = self.release() {
+            wait_for_end(&mut child);
+        }
     }
 
     fn last_line(&self) -> String {
@@ -197,9 +220,19 @@ impl Process {
     }
 }
 
+fn wait_for_end(child: &mut Child) {
+    let until = Instant::now() + Duration::from_secs(2);
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    stop(child, libc::SIGKILL, Duration::from_millis(500));
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
-        self.terminate();
+        if let Some(mut child) = self.release() {
+            let _ = std::thread::Builder::new().name("moodle-reap".into()).spawn(move || wait_for_end(&mut child));
+        }
     }
 }
 
@@ -220,6 +253,8 @@ pub struct Session {
     hidden: Vec<String>,
     auth_open: bool,
     static_label: Option<String>,
+    static_concat: bool,
+    cr_open: bool,
     challenge: Option<Challenge>,
     code: Option<String>,
     sent: u32,
@@ -268,7 +303,8 @@ impl Session {
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
         let management = path.to_str().ok_or_else(|| io::Error::other("bad folder name"))?;
-        let text = assembled(&vpn.config, &Runtime { bridge_exe: exe, bridge_socket: socket, token, management, login: needs_login(&vpn.config), passwords: passwords(&vpn.config) });
+        let runtime = Runtime { bridge_exe: exe, bridge_socket: socket, token, management, login: needs_login(&vpn.config), passwords: passwords(&vpn.config) };
+        let text = assembled(&vpn.config, &runtime).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unreadable file"))?;
         let mut command = Command::new(program);
         command.args(["--config", "stdin"]).env("LC_ALL", "C").env("LANGUAGE", "C").current_dir(&dir).process_group(0).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn()?;
@@ -286,7 +322,7 @@ impl Session {
         }
         let mut hidden = vpn.secrets();
         hidden.push(token.to_string());
-        let process = Process { child, writer: None, dir, lines };
+        let process = Process { child: Some(child), writer: None, dir, lines, running: Arc::new(AtomicBool::new(false)) };
         Ok(Session {
             process,
             door,
@@ -298,6 +334,8 @@ impl Session {
             hidden,
             auth_open: false,
             static_label: None,
+            static_concat: false,
+            cr_open: false,
             challenge: None,
             code: None,
             sent: 0,
@@ -327,10 +365,10 @@ impl Session {
         let accepted = self.listener.as_ref()?.accept();
         match accepted {
             Ok((stream, _)) => {
-                let ready = stream.set_nonblocking(false).and_then(|()| stream.try_clone());
-                let Ok(reader) = ready else { return Some(self.end(Step::Failed(Fail::NoGateway))) };
+                let ready = stream.set_nonblocking(false).and_then(|()| Ok((stream.try_clone()?, stream.try_clone()?)));
+                let Ok((reader, signaller)) = ready else { return Some(self.end(Step::Failed(Fail::NoGateway))) };
                 let (to, events) = mpsc::channel();
-                read_management(reader, to);
+                read_management(reader, to, self.process.running.clone(), signaller);
                 self.process.writer = Some(stream);
                 self.events = Some(events);
                 self.listener = None;
@@ -412,6 +450,13 @@ impl Session {
     pub fn answer(&mut self, text: &str) {
         let code = text.replace(['\n', '\r'], "");
         self.hidden.push(code.clone());
+        if self.cr_open {
+            self.cr_open = false;
+            self.hidden.push(b64(&code));
+            let line = format!("cr-response {}", b64(&code));
+            self.process.send(&line);
+            return;
+        }
         self.code = Some(code);
         if let Some(step) = self.credentials() {
             self.queued = Some(step);
@@ -434,6 +479,7 @@ impl Session {
                 }
                 None
             }
+            "INFOMSG" => self.info(body),
             "FATAL" => {
                 let text = self.scrubbed(body);
                 Some(self.end(Step::Failed(Fail::Other(text))))
@@ -441,6 +487,18 @@ impl Session {
             "NEED-OK" | "NEED-STR" => Some(self.end(Step::Failed(Fail::Other(tr("OpenVPN fragt nach etwas, das Schrumbi nicht beantworten kann."))))),
             _ => None,
         }
+    }
+
+    fn info(&mut self, body: &str) -> Option<Step> {
+        if let Some(rest) = body.strip_prefix("CR_TEXT:") {
+            let label = self.scrubbed(rest.split_once(':').map_or(rest, |(_, text)| text).trim());
+            self.cr_open = true;
+            return Some(Step::Ask(Ask::Code { label }));
+        }
+        if body.starts_with("WEB_AUTH:") || body.starts_with("OPEN_URL:") {
+            return Some(self.end(Step::Failed(Fail::VendorOnly)));
+        }
+        None
     }
 
     fn password_line(&mut self, body: &str) -> Option<Step> {
@@ -476,7 +534,9 @@ impl Session {
         match kind {
             "Auth" => {
                 self.auth_open = true;
-                self.static_label = tail.split_once(" SC:").map(|(_, sc)| sc.split_once(',').map_or(sc, |(_, text)| text).trim().to_string());
+                let challenge = tail.split_once(" SC:").map(|(_, sc)| sc.split_once(',').map_or(("0", sc), |(flag, text)| (flag, text)));
+                self.static_concat = challenge.is_some_and(|(flag, _)| flag.trim().parse::<u8>().is_ok_and(|f| f & 2 != 0));
+                self.static_label = challenge.map(|(_, text)| text.trim().to_string());
                 if self.static_label.is_some() && self.code.is_none() {
                     let label = self.static_label.clone().unwrap_or_default();
                     return Some(Step::Ask(Ask::Code { label }));
@@ -506,7 +566,8 @@ impl Session {
             return Some(self.end(Step::Failed(Fail::WrongPassword)));
         }
         let password = if self.static_label.is_some() {
-            format!("SCRV1:{}:{}", b64(&self.password), b64(&self.code.take()?))
+            let code = self.code.take()?;
+            if self.static_concat { format!("{}{code}", self.password) } else { format!("SCRV1:{}:{}", b64(&self.password), b64(&code)) }
         } else if let Some(challenge) = &self.challenge {
             format!("CRV1::{}::{}", challenge.state, self.code.take()?)
         } else if self.sent > 0 {
@@ -524,6 +585,7 @@ impl Session {
     }
 
     fn into_parts(self) -> (Process, Door) {
+        self.process.running.store(true, Ordering::SeqCst);
         (self.process, self.door)
     }
 
@@ -560,15 +622,25 @@ fn set_problem(shared: &Shared, problem: Problem) -> io::Error {
 }
 
 fn silent(vpn: &OpenVpn, program: &Path, bridge_exe: Option<&Path>) -> Result<Session, Problem> {
+    if retry_waits(vpn) {
+        return Err(Problem::NoGateway);
+    }
     let Ok(mut session) = Session::spawn(vpn, program, bridge_exe) else { return Err(Problem::NoGateway) };
-    let problem = match session.next(SILENT) {
+    let step = session.next(SILENT);
+    let sent = session.sent > 0;
+    let problem = match step {
         Step::Done => return Ok(session),
         Step::Ask(ask) => {
             *locked(&PENDING) = Some(ask);
             Problem::NeedsYou
         }
         Step::Failed(Fail::WrongPassword) => Problem::WrongPassword,
-        Step::Failed(_) => return Err(Problem::NoGateway),
+        Step::Failed(Fail::VendorOnly) => Problem::VendorOnly,
+        Step::Failed(Fail::NoGateway | Fail::Other(_)) if sent => Problem::NoGateway,
+        Step::Failed(_) => {
+            retry_later(vpn);
+            return Err(Problem::NoGateway);
+        }
     };
     let mut blocked = locked(&BLOCKED);
     if !blocked.iter().any(|(v, _)| v == vpn) {

@@ -19,6 +19,7 @@ pub(crate) const EXE_VAR: &str = "SCHRUMBI_BRIDGE_EXE";
 const HELLO_LIMIT: usize = 64 * 1024;
 const BUFFER: libc::c_int = 1 << 20;
 const POLL: Duration = Duration::from_millis(250);
+const GRACE: Duration = Duration::from_secs(3);
 const RETRIES: u32 = 200;
 const MTU: usize = 1400;
 
@@ -35,16 +36,25 @@ pub(crate) fn raise_buffers(fd: &impl AsRawFd) {
     }
 }
 
-/// What ends the program that carried the tunnel when the stream to Schrumbi ends.
+/// What ends the program that carried the tunnel when the stream to Schrumbi ends; only while that program is still the parent of the bridge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Guard {
     None,
     Terminate(i32),
 }
 
+fn is_parent(pid: i32) -> bool {
+    i32::try_from(std::os::unix::process::parent_id()).is_ok_and(|parent| parent == pid)
+}
+
 impl Guard {
     fn fire(self) {
-        if let Guard::Terminate(pid) = self {
+        let Guard::Terminate(pid) = self else { return };
+        let until = Instant::now() + GRACE;
+        while is_parent(pid) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if is_parent(pid) {
             unsafe {
                 libc::kill(pid, libc::SIGTERM);
             }
@@ -159,9 +169,10 @@ fn setup(socket: &std::ffi::OsStr, fd: &str, tuntap: bool) -> io::Result<i32> {
     let vars = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect::<Vec<_>>();
     let var = |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
     send_hello(&stream, var(TOKEN_VAR).unwrap_or_default(), vars.iter().cloned())?;
-    let guard = match var("VPNPID").and_then(|p| p.trim().parse::<i32>().ok()).filter(|p| *p > 1) {
+    let pid_of = |name: &str| var(name).and_then(|p| p.trim().parse::<i32>().ok()).filter(|p| *p > 1);
+    let guard = match pid_of("VPNPID") {
         Some(pid) => Guard::Terminate(pid),
-        None if tuntap => i32::try_from(std::os::unix::process::parent_id()).ok().filter(|p| *p > 1).map_or(Guard::None, Guard::Terminate),
+        None if tuntap => pid_of("daemon_pid").or_else(|| i32::try_from(std::os::unix::process::parent_id()).ok().filter(|p| *p > 1)).map_or(Guard::None, Guard::Terminate),
         None => Guard::None,
     };
     Ok(run(datagram, stream, guard))

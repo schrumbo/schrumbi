@@ -2487,5 +2487,6 @@
   "Das ist eine OpenVPN-Datei. Schrumbi öffnet sie selbst, nur für Moodle.": "This is an OpenVPN file. Schrumbi opens it itself, for Moodle only.",
   "Nutzt deine Uni eduVPN? Dann lade auf der eduVPN-Seite deiner Uni eine WireGuard-Datei herunter und zieh sie hierher. Mehr braucht es nicht.": "Does your university use eduVPN? Then download a WireGuard file from your university's eduVPN page and drag it here. That is all it takes.",
   "IPsec? Das geht nur für den ganzen Computer: Schalte das VPN wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.": "IPsec? That only works for the whole computer: turn the VPN on as usual and Schrumbi reaches Moodle by itself.",
-  "WireGuard, OpenVPN oder Cisco AnyConnect. Die Datei bekommst du beim Rechenzentrum deiner Uni.": "WireGuard, OpenVPN or Cisco AnyConnect. Your university's IT service gives you the file."
+  "WireGuard, OpenVPN oder Cisco AnyConnect. Die Datei bekommst du beim Rechenzentrum deiner Uni.": "WireGuard, OpenVPN or Cisco AnyConnect. Your university's IT service gives you the file.",
+  "Diese OpenVPN-Datei kann Schrumbi nicht sicher lesen. Lade bei deiner Uni bitte eine neue herunter.": "Schrumbi cannot read this OpenVPN file safely. Please download a new one from your university."
 }

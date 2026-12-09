@@ -25,6 +25,8 @@ const TICK: Duration = Duration::from_millis(25);
 const SILENT: Duration = Duration::from_secs(45);
 const BRIDGE: Duration = Duration::from_secs(30);
 const KEPT_LINES: usize = 20;
+const UNKNOWN: Duration = Duration::from_secs(2);
+const RETRY_AFTER: Duration = Duration::from_secs(60);
 
 /// What OpenConnect asks of the person.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +77,7 @@ static COOKIES: Mutex<Option<HashMap<String, Cookie>>> = Mutex::new(None);
 static PENDING: Mutex<Option<Ask>> = Mutex::new(None);
 static BLOCKED: Mutex<Vec<(Gateway, Problem)>> = Mutex::new(Vec::new());
 static STARTS: Mutex<Vec<(Gateway, Start)>> = Mutex::new(Vec::new());
+static RETRIES: Mutex<Vec<(Gateway, Instant)>> = Mutex::new(Vec::new());
 
 fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -104,12 +107,26 @@ pub fn remember(gateway: &Gateway, cookie: Cookie) {
     put(&gateway.server, cookie);
     *locked(&PENDING) = None;
     locked(&BLOCKED).retain(|(g, _)| g != gateway);
+    locked(&RETRIES).retain(|(g, _)| g != gateway);
 }
 
 /// The access was saved again: what stopped a silent start may be tried once more.
 pub(crate) fn saved(gateway: &Gateway) {
     locked(&BLOCKED).retain(|(g, _)| g != gateway);
+    locked(&RETRIES).retain(|(g, _)| g != gateway);
     *locked(&PENDING) = None;
+}
+
+fn retry_later(gateway: &Gateway) {
+    let mut retries = locked(&RETRIES);
+    retries.retain(|(g, at)| g != gateway && at.elapsed() < RETRY_AFTER);
+    retries.push((gateway.clone(), Instant::now()));
+}
+
+fn retry_waits(gateway: &Gateway) -> bool {
+    let mut retries = locked(&RETRIES);
+    retries.retain(|(_, at)| at.elapsed() < RETRY_AFTER);
+    retries.iter().any(|(g, _)| g == gateway)
 }
 
 /// Where the program is looked for and which script the tunnel gets; tests replace both.
@@ -158,6 +175,11 @@ pub(super) fn stop(child: &mut Child, signal: i32, wait: Duration) {
         return;
     }
     signal_group(child, signal);
+    reap(child, wait);
+}
+
+/// Waits up to `wait` for the program to end, then kills its group; always collects it.
+pub(super) fn reap(child: &mut Child, wait: Duration) {
     let until = Instant::now() + wait;
     while matches!(child.try_wait(), Ok(None)) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
@@ -266,10 +288,19 @@ impl Login {
         }
     }
 
-    fn prompt(&self) -> Option<String> {
+    fn tail(&self) -> (String, usize) {
         let start = self.err.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1).max(self.answered);
-        let tail = String::from_utf8_lossy(self.err.get(start..).unwrap_or_default()).into_owned();
-        (tail.ends_with(':') || tail.ends_with(": ")).then(|| tail.trim().to_string())
+        (String::from_utf8_lossy(self.err.get(start..).unwrap_or_default()).trim().to_string(), start)
+    }
+
+    fn failed_before(&self, start: usize) -> bool {
+        let text = String::from_utf8_lossy(self.err.get(self.answered.min(start)..start).unwrap_or_default()).to_lowercase();
+        ["fail", "error", "invalid", "incorrect", "denied", "wrong", "unauthori", "rejected"].iter().any(|w| text.contains(w))
+    }
+
+    fn code_ask(&mut self, prompt: &str) -> Step {
+        self.asked_code = true;
+        Step::Ask(Ask::Code { label: prompt.trim_end_matches(':').trim().to_string() })
     }
 
     fn end(&mut self, step: Step) -> Step {
@@ -278,7 +309,7 @@ impl Login {
         step
     }
 
-    fn classify_prompt(&mut self, prompt: &str) -> Option<Step> {
+    fn classify_prompt(&mut self, prompt: &str, start: usize) -> Option<Step> {
         static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*?)\s*\[(.+\|.+)\]:\s*$").expect("group pattern"));
         static USER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)user|name|login|benutzer").expect("user pattern"));
         static PASSWORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)pass|kennwort").expect("password pattern"));
@@ -287,20 +318,20 @@ impl Login {
             let choices = c.get(2).map_or("", |m| m.as_str()).split('|').map(|s| s.trim().to_string()).collect();
             return Some(Step::Ask(Ask::Group { label, choices }));
         }
+        let refused = self.failed_before(start);
         if USER.is_match(prompt) {
             if self.asked_user {
-                return Some(self.end(Step::Failed(Fail::WrongPassword)));
+                return Some(if refused { self.end(Step::Failed(Fail::WrongPassword)) } else { self.code_ask(prompt) });
             }
             self.asked_user = true;
             let user = self.user.clone();
             self.write_line(&user);
             return None;
         }
-        if PASSWORD.is_match(prompt) {
+        if PASSWORD.is_match(prompt) && refused {
             return Some(self.end(Step::Failed(Fail::WrongPassword)));
         }
-        self.asked_code = true;
-        Some(Step::Ask(Ask::Code { label: prompt.trim_end_matches(':').trim().to_string() }))
+        Some(self.code_ask(prompt))
     }
 
     /// Waits until OpenConnect asks something, ends or `within` has passed. Questions about the name are answered from the saved one.
@@ -326,11 +357,17 @@ impl Login {
             if self.err.len() != self.seen.0 {
                 self.seen = (self.err.len(), Instant::now());
             }
-            if self.seen.1.elapsed() >= SETTLE
-                && let Some(prompt) = self.prompt()
-                && let Some(step) = self.classify_prompt(&prompt)
-            {
-                return step;
+            let elapsed = self.seen.1.elapsed();
+            if elapsed >= SETTLE {
+                let (tail, start) = self.tail();
+                if tail.ends_with(':')
+                    && let Some(step) = self.classify_prompt(&tail, start)
+                {
+                    return step;
+                }
+                if elapsed >= UNKNOWN && !tail.is_empty() && !tail.ends_with(':') {
+                    return self.code_ask(&tail);
+                }
             }
             if Instant::now() >= until {
                 return self.end(Step::Failed(Fail::Other(tr("Die Anmeldung hat zu lange gedauert. Versuch es noch einmal."))));
@@ -370,8 +407,12 @@ impl Drop for Login {
 }
 
 fn classify(err: &str, secrets: &[String], fallback: &str) -> Step {
+    static CHANGED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"None of the \d+ fingerprint\(s\) specified via --servercert match server's certificate: (pin-sha256:\S+)").expect("changed pattern"));
+    if let Some(c) = CHANGED.captures(err) {
+        return Step::Ask(Ask::Trust { pin: c.get(1).map_or("", |m| m.as_str()).to_string(), changed: true });
+    }
     if let Some(pin) = err.split_whitespace().skip_while(|w| *w != "--servercert").nth(1).filter(|p| p.starts_with("pin-sha256:")) {
-        return Step::Ask(Ask::Trust { pin: pin.to_string(), changed: err.contains("None of the") });
+        return Step::Ask(Ask::Trust { pin: pin.to_string(), changed: false });
     }
     if ["Cisco Secure Desktop", "CSD", "No SSO handler", "SAML"].iter().any(|w| err.contains(w)) {
         return Step::Failed(Fail::VendorOnly);
@@ -444,7 +485,11 @@ fn problem_of(step: Step, gateway: &Gateway) -> Result<Cookie, Problem> {
         Step::Ask(Ask::Trust { .. }) => Problem::NeedsTrust,
         Step::Failed(Fail::WrongPassword) => Problem::WrongPassword,
         Step::Failed(Fail::VendorOnly) => Problem::VendorOnly,
-        Step::Failed(Fail::NoGateway | Fail::Other(_)) => return Err(Problem::NoGateway),
+        Step::Failed(Fail::NoGateway) => {
+            retry_later(gateway);
+            return Err(Problem::NoGateway);
+        }
+        Step::Failed(Fail::Other(_)) => Problem::NoGateway,
     };
     let mut blocked = locked(&BLOCKED);
     if !blocked.iter().any(|(g, _)| g == gateway) {
@@ -457,13 +502,16 @@ async fn sign_in(program: &Path, gateway: &Gateway) -> Result<Cookie, Problem> {
     if let Some((_, problem)) = locked(&BLOCKED).iter().find(|(g, _)| g == gateway) {
         return Err(*problem);
     }
+    if retry_waits(gateway) {
+        return Err(Problem::NoGateway);
+    }
     let (program, owned) = (program.to_path_buf(), gateway.clone());
     let step = tokio::task::spawn_blocking(move || silent_step(&program, &owned)).await.unwrap_or(Step::Failed(Fail::NoGateway));
     problem_of(step, gateway)
 }
 
 pub(super) struct Session {
-    child: Child,
+    child: Option<Child>,
     _stdin: Option<ChildStdin>,
     server: String,
     needed_code: bool,
@@ -475,7 +523,12 @@ impl Drop for Session {
         if !self.needed_code {
             forget(&self.server);
         }
-        stop(&mut self.child, if self.needed_code { libc::SIGHUP } else { libc::SIGINT }, Duration::from_secs(2));
+        let Some(mut child) = self.child.take() else { return };
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        signal_group(&child, if self.needed_code { libc::SIGHUP } else { libc::SIGINT });
+        let _ = std::thread::Builder::new().name("moodle-reap".into()).spawn(move || reap(&mut child, Duration::from_secs(2)));
     }
 }
 
@@ -484,7 +537,7 @@ impl Session {
     pub(super) fn exited(&mut self, within: Duration) -> bool {
         let until = Instant::now() + within;
         while Instant::now() < until {
-            if matches!(self.child.try_wait(), Ok(Some(_))) {
+            if self.child.as_mut().is_none_or(|c| matches!(c.try_wait(), Ok(Some(_)))) {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -538,7 +591,7 @@ pub(super) fn spawn_tunnel(program: &Path, gateway: &Gateway, cookie: &Cookie, d
     let mut stdin = child.stdin.take();
     let first = format!("{}\n", cookie.cookie);
     let written = stdin.as_mut().map_or(Ok(()), |s| s.write_all(first.as_bytes()).and_then(|()| s.flush()));
-    let tunnel = Session { child, _stdin: stdin, server: gateway.server.clone(), needed_code: cookie.needed_code, lines };
+    let tunnel = Session { child: Some(child), _stdin: stdin, server: gateway.server.clone(), needed_code: cookie.needed_code, lines };
     written.map(|()| tunnel)
 }
 
@@ -558,7 +611,7 @@ async fn wait_for_bridge(door: &Door, tunnel: &mut Session) -> Came {
                 Err(_) => Came::Failed,
             },
             () = tokio::time::sleep(Duration::from_millis(100)) => {
-                if let Ok(Some(status)) = tunnel.child.try_wait() {
+                if let Some(status) = tunnel.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
                     return if status.code() == Some(2) { Came::Rejected } else { Came::Failed };
                 }
             }

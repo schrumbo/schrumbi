@@ -438,7 +438,7 @@ mod fake {
     use std::process::Command;
     use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use base64::Engine;
 
@@ -534,7 +534,13 @@ mod fake {
 
     impl Drop for FakeGateway {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.dir);
+            for _ in 0..40 {
+                let _ = std::fs::remove_dir_all(&self.dir);
+                if !self.dir.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 
@@ -643,6 +649,23 @@ mod fake {
             prompt(&format!("Server certificate verify failed: signer not found\n\nCertificate from VPN server \"{GATEWAY_HOST}\" failed verification.\nReason: signer not found\nTo trust this server in future, perhaps add this to your command line:\n    --servercert {PIN}\n"));
             return 1;
         }
+        if has("cert-changed") && value("--servercert").is_some_and(|v| v != PIN) {
+            prompt(&format!("None of the 1 fingerprint(s) specified via --servercert match server's certificate: {PIN}\n"));
+            return 1;
+        }
+        if has("unreachable") {
+            prompt(&format!("Failed to connect to host {GATEWAY_HOST}\n"));
+            return 1;
+        }
+        if has("odd") {
+            prompt("Etwas Unerwartetes ist passiert\n");
+            return 1;
+        }
+        if has("silent-prompt") {
+            prompt("Token");
+            while read_line(&mut input).is_some() {}
+            return 1;
+        }
         if has("hostscan") {
             prompt("Error: Server asked us to run CSD hostscan.\nYou need to provide a suitable --csd-wrapper argument.\n");
             return 1;
@@ -653,6 +676,14 @@ mod fake {
         if has("group") && value("--authgroup").as_deref() != Some(GROUP) {
             prompt("GROUP: [Studierende|Mitarbeitende]:");
             group_ok = read_line(&mut input).is_some_and(|g| g == GROUP);
+        }
+        let second = if has("second-password") { Some("Second Password:") } else { has("passcode").then_some("Passcode:") };
+        if let Some(label) = second {
+            prompt(label);
+            if read_line(&mut input).is_none_or(|c| c != CODE) {
+                prompt("Login failed.\n");
+                return 1;
+            }
         }
         if password != PASSWORD_TEXT || user != USER_NAME || !group_ok || has("wrongpw") {
             prompt("Login failed.\n");
@@ -710,9 +741,10 @@ mod fake {
         }
         let Ok(mut script) = command.spawn() else { return 1 };
         drop(theirs);
+        let handler = if has("stubborn") { libc::SIG_IGN } else { caught as *const () as libc::sighandler_t };
         for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
             unsafe {
-                libc::signal(signal, caught as *const () as libc::sighandler_t);
+                libc::signal(signal, handler);
             }
         }
         let pump = std::thread::spawn(move || bridge::run(mine, stream, Guard::None));
@@ -791,6 +823,7 @@ mod fake {
     }
 
     static SIGNAL_LOGGED: AtomicBool = AtomicBool::new(false);
+    static STUBBORN: AtomicBool = AtomicBool::new(false);
 
     fn log_signal(signal: i32) {
         SIGNAL_LOGGED.store(true, Ordering::SeqCst);
@@ -817,6 +850,10 @@ mod fake {
                 Ok(line) => {
                     let words = tokens(&line);
                     match words.first().map(String::as_str) {
+                        Some("signal") if STUBBORN.load(Ordering::SeqCst) => {
+                            self.say("SUCCESS: signal SIGTERM thrown");
+                            Poll::Idle
+                        }
                         Some("signal") => {
                             log_line(format!("signal pid={} {}", std::process::id(), words.get(1).map_or("", String::as_str)));
                             self.say("SUCCESS: signal SIGTERM thrown");
@@ -830,6 +867,10 @@ mod fake {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => Poll::Idle,
+                Err(RecvTimeoutError::Disconnected) if STUBBORN.load(Ordering::SeqCst) => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    Poll::Idle
+                }
                 Err(RecvTimeoutError::Disconnected) => Poll::Over,
             }
         }
@@ -865,11 +906,14 @@ mod fake {
     }
 
     fn login_dialogue(management: &mut Management, has: &dyn Fn(&str) -> bool) -> Option<bool> {
-        let sc = has("sc");
-        management.say(&format!(">PASSWORD:Need 'Auth' username/password{}", if sc { " SC:1,Bitte Code eingeben" } else { "" }));
+        let concat = has("sc-concat");
+        let sc = has("sc") || concat;
+        management.say(&format!(">PASSWORD:Need 'Auth' username/password{}", if sc { format!(" SC:{},Bitte Code eingeben", if concat { 3 } else { 1 }) } else { String::new() }));
         let (user, password) = management.credentials()?;
         let mut accepted = !has("wrongpw") && user == USER_NAME;
-        if sc {
+        if concat {
+            accepted &= password == format!("{PASSWORD_TEXT}{CODE}");
+        } else if sc {
             accepted &= password == format!("SCRV1:{}:{}", b64(PASSWORD_TEXT), b64(CODE));
         } else if has("crv1") {
             accepted &= password == PASSWORD_TEXT;
@@ -888,6 +932,28 @@ mod fake {
             management.say(">FATAL:Auth failed");
         }
         Some(accepted)
+    }
+
+    fn crtext_dialogue(management: &mut Management) -> Option<bool> {
+        management.say(">STATE:1700000000,AUTH_PENDING,,,,,,");
+        management.say(">INFOMSG:CR_TEXT:R,E:Bitte Code eingeben");
+        loop {
+            match management.poll() {
+                Poll::Line(words) if words.first().map(String::as_str) == Some("cr-response") => {
+                    let given = words.get(1).and_then(|w| base64::engine::general_purpose::STANDARD.decode(w).ok()).and_then(|b| String::from_utf8(b).ok());
+                    let accepted = given.as_deref() == Some(CODE);
+                    log_line(format!("cr accepted={accepted}"));
+                    return Some(accepted);
+                }
+                Poll::Line(_) | Poll::Idle => {}
+                Poll::Over => return None,
+            }
+        }
+    }
+
+    fn say_and_wait(management: &mut Management, text: &str) {
+        management.say(text);
+        while !matches!(management.poll(), Poll::Over) {}
     }
 
     /// Behaves like OpenVPN 2.7 for the command lines Schrumbi uses: the file arrives on standard input, the packets go to the program named by `dev-node`.
@@ -925,9 +991,11 @@ mod fake {
                 }
             }
         });
+        STUBBORN.store(has("stubborn"), Ordering::SeqCst);
+        let handler = if has("stubborn") { libc::SIG_IGN } else { caught as *const () as libc::sighandler_t };
         for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
             unsafe {
-                libc::signal(signal, caught as *const () as libc::sighandler_t);
+                libc::signal(signal, handler);
             }
         }
         let mut management = Management { stream, lines };
@@ -953,6 +1021,24 @@ mod fake {
                 None => return 0,
             }
         }
+        if has("fatal-after-auth") {
+            say_and_wait(&mut management, ">FATAL:Tunnel kaputt");
+            return 1;
+        }
+        if has("webauth") {
+            say_and_wait(&mut management, ">INFOMSG:WEB_AUTH::https://sso.beispiel.example/x");
+            return 1;
+        }
+        if has("crtext") {
+            match crtext_dialogue(&mut management) {
+                Some(true) => {}
+                Some(false) => {
+                    say_and_wait(&mut management, ">FATAL:Auth failed");
+                    return 1;
+                }
+                None => return 0,
+            }
+        }
         let program = config.dev_node.strip_prefix("unix:").unwrap_or_default().to_string();
         let Ok((mine, theirs)) = UnixDatagram::pair() else { return 1 };
         let Ok(tun_stream) = UnixStream::connect(tun) else { return 1 };
@@ -964,6 +1050,7 @@ mod fake {
             .env("TUNTAP_SOCKET_FD", inherited.to_string())
             .env("TUNTAP_DEV_TYPE", "tun")
             .env("TUNTAP_MTU", "1400")
+            .env("daemon_pid", std::process::id().to_string())
             .env("ifconfig_local", "10.77.0.2")
             .env("ifconfig_netmask", "255.255.255.0")
             .env("foreign_option_1", "dhcp-option DNS 10.77.0.1")
@@ -982,7 +1069,13 @@ mod fake {
         log_line(format!("tun pid={}", child.id()));
         management.say(">STATE:1700000000,CONNECTED,SUCCESS,10.77.0.2,127.0.0.1,1194,,");
         let pump = std::thread::spawn(move || bridge::run(mine, tun_stream, Guard::None));
+        let connected = Instant::now();
+        let mut reauth = has("reauth");
         while matches!(management.poll(), Poll::Line(_) | Poll::Idle) {
+            if reauth && connected.elapsed() >= Duration::from_millis(800) {
+                reauth = false;
+                management.say(">PASSWORD:Need 'Auth' username/password");
+            }
             if pump.is_finished() || matches!(child.try_wait(), Ok(Some(_))) {
                 break;
             }
