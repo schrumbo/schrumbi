@@ -96,6 +96,7 @@ pub struct SubmitView {
     comment: Entity<TextareaState>,
     pending_text: Option<String>,
     pending_comment: Option<String>,
+    list_scroll: ScrollHandle,
     comments_typed: HashMap<i64, String>,
     sending: Option<Sending>,
     busy: Option<(i64, &'static str)>,
@@ -262,6 +263,7 @@ impl SubmitView {
             comment,
             pending_text: None,
             pending_comment: None,
+            list_scroll: ScrollHandle::new(),
             comments_typed: HashMap::new(),
             sending: None,
             busy: None,
@@ -355,7 +357,7 @@ impl SubmitView {
 
     fn load_text(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected else { return };
-        if self.text_for == Some(id) {
+        if self.text_for == Some(id) || !moodle_tasks::drafts_ready(cx) {
             return;
         }
         self.text_for = Some(id);
@@ -526,6 +528,9 @@ impl SubmitView {
             }
             let saved = status.as_ref().is_some_and(|s| s.stage == Stage::Submitted);
             if hand_in && !saved {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(Error::Cancelled);
+                }
                 status = Some(client.submit(&task, accept, user)?);
             }
             let status = match status {
@@ -780,6 +785,19 @@ impl SubmitView {
             None => 0,
         };
         self.select(Some(shown[next]), cx);
+        let mut child = 0;
+        let mut last = None;
+        for item in items(&snapshot, now) {
+            if last != Some(item.group) {
+                last = Some(item.group);
+                child += 1;
+            }
+            if item.id == shown[next] {
+                break;
+            }
+            child += 1;
+        }
+        self.list_scroll.scroll_to_item(child);
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -863,7 +881,7 @@ impl SubmitView {
             let again = Button::new("abgaben-check").small().label(tr("Jetzt prüfen")).on_click(|_, _, cx| moodle_tasks::check(true, cx));
             return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t).child(div().pt(px(space::S)).child(again))).into_any_element();
         }
-        div().id("abgaben-list").size_full().overflow_y_scroll().child(col).into_any_element()
+        col.id("abgaben-list").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]

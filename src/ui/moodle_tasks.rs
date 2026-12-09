@@ -110,7 +110,11 @@ fn drafts_for_site(cx: &mut App) {
         t.drafts_ready = false;
     });
     let path_site = site.clone();
-    let task = cx.background_spawn(async move { assign::load_drafts(&path_site) });
+    let task = cx.background_spawn(async move {
+        let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner).get(&path_site).cloned();
+        pending.unwrap_or_else(|| assign::load_drafts(&path_site))
+    });
     cx.spawn(async move |cx| {
         let disk = task.await;
         cx.update(|cx| {
@@ -310,6 +314,11 @@ pub fn put(snapshot: Snapshot, cx: &mut App) {
     });
     drafts_for_site(cx);
     publish(cx);
+}
+
+/// Whether the drafts of the Moodle in view are read from disk, so an editor may show them.
+pub fn drafts_ready(cx: &App) -> bool {
+    read(cx, |t| t.drafts_ready && t.drafts.site == t.snapshot.site)
 }
 
 /// Keeps the drafts on disk right away, so a crash or going offline loses nothing.

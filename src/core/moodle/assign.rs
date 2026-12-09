@@ -759,7 +759,7 @@ pub fn check(task: &Task, picks: &[Pick], text: &str) -> Vec<Misfit> {
         let mut names = BTreeSet::new();
         for p in picks {
             let name = p.name();
-            if !names.insert(name.to_lowercase()) {
+            if !names.insert(moodle_file_name(&name).to_lowercase()) {
                 out.push(Misfit::Same(name.clone()));
             }
             if let Pick::Local(path) = p {

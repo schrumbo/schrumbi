@@ -244,6 +244,8 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
             menu = menu.separator().item(item(tr("Automatisch erkennen"), "undo-2", set(None)));
         }
         menu = menu.separator();
+    } else if e.is_override {
+        menu = menu.item(item(tr("Automatisch erkennen"), "undo-2", set(None))).separator();
     }
     if !a.is_manual() && !moodle {
         let id2 = id.to_string();

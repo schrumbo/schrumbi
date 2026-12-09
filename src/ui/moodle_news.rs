@@ -47,13 +47,14 @@ pub fn open(news: &News, cx: &mut App) {
 pub struct NewsView {
     focus: FocusHandle,
     selected: usize,
+    scroll: ScrollHandle,
     _subs: Vec<Subscription>,
 }
 
 impl NewsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let subs = vec![cx.observe(&moodle_tasks::entity(cx), |_, _, cx| cx.notify())];
-        Self { focus: cx.focus_handle(), selected: 0, _subs: subs }
+        Self { focus: cx.focus_handle(), selected: 0, scroll: ScrollHandle::new(), _subs: subs }
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -71,8 +72,14 @@ impl NewsView {
             return;
         }
         match e.keystroke.key.as_str() {
-            "down" => self.selected = (self.selected + 1).min(list.len() - 1),
-            "up" => self.selected = self.selected.saturating_sub(1),
+            "down" => {
+                self.selected = (self.selected + 1).min(list.len() - 1);
+                self.scroll.scroll_to_item(self.selected);
+            }
+            "up" => {
+                self.selected = self.selected.saturating_sub(1);
+                self.scroll.scroll_to_item(self.selected);
+            }
             "enter" => {
                 if let Some(n) = list.get(self.selected) {
                     open(n, cx);
@@ -190,7 +197,7 @@ impl Render for NewsView {
         let lib = state::lib(cx).read(cx);
         let unread = list.iter().filter(|n| !n.read).count();
         self.selected = self.selected.min(list.len() - 1);
-        let mut col = div().flex().flex_col().py(px(space::S));
+        let mut col = div().id("neues-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().py(px(space::S));
         for (i, n) in list.iter().enumerate() {
             let place = lib.deadline_for_task(n.task).and_then(|id| lib.assignment(id)).and_then(|a| lib.module(a)).map(|m| (if m.name.trim().is_empty() { m.code.clone() } else { m.name.clone() }, t.palette(&m.color)));
             col = col.child(Self::row(n, i, i == self.selected, place, now, &t));
@@ -206,6 +213,6 @@ impl Render for NewsView {
                     .on_click(|_, _, cx| moodle_tasks::mark_all_read(cx)),
             )
         });
-        root.children(bar).child(div().id("neues-list").flex_1().min_h_0().overflow_y_scroll().child(col))
+        root.children(bar).child(col)
     }
 }

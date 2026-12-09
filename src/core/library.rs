@@ -3090,7 +3090,7 @@ impl Library {
     // MARK: Mutations
 
     pub fn set_status(&mut self, status: Option<Status>, id: &str, announce: bool) {
-        if self.is_moodle(id) {
+        if self.is_moodle(id) && status.is_some() {
             return;
         }
         let Some(a) = self.assignment(id).cloned() else { return };
