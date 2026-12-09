@@ -281,7 +281,10 @@ fn serve(stream: TcpStream, spec: &Spec, base: &str) -> std::io::Result<()> {
     let mut out = stream;
     write!(out, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len())?;
     out.write_all(&bytes)?;
-    out.flush()
+    out.flush()?;
+    out.shutdown(std::net::Shutdown::Write)?;
+    out.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
+    std::io::copy(&mut reader, &mut std::io::sink()).map(drop)
 }
 
 fn json_reply(v: Value) -> (&'static str, &'static str, Vec<u8>) {

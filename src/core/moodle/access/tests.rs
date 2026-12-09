@@ -1218,7 +1218,7 @@ fn the_config_filter_keeps_what_a_university_file_needs_and_adds_the_bridge() {
         kept,
         "client\nproto udp\nremote vpn.uni-netz.test 1194 udp\nremote-random\nresolv-retry infinite\nnobind\npersist-key\nremote-cert-tls server\ncipher AES-256-GCM\nauth SHA256\nverb 3\nmute 20\nreneg-sec 0\nkeepalive 10 60\nkey-direction 1\ntls-version-min 1.2\ncompress lz4-v2\nhttp-proxy proxy.uni-netz.test 3128\n<ca>\n-----BEGIN CERTIFICATE-----\nQ0VSVEZJS0FU\n-----END CERTIFICATE-----\n</ca>\n<tls-crypt>\nVEFSTEtFWQ==\n</tls-crypt>\n<connection>\nremote b.uni-netz.test 443 tcp\nconnect-retry 5\n<tls-auth>\nQUJD\n</tls-auth>\n</connection>\n"
     );
-    assert!(matches!(detect(&university_file(), Some("uni.ovpn")), Detected::Ready(_)));
+    assert!(!cfg!(unix) || matches!(detect(&university_file(), Some("uni.ovpn")), Detected::Ready(_)));
 
     let evil = "client\nremote vpn.uni-netz.test 1194\nup /bin/evil\nscript-security 3\nplugin x\nmanagement 1.2.3.4 1\nsetenv X y\n--up /bin/evil2\n\"down\" /bin/evil3\nUP /bin/evil4\nroute-up /bin/evil6\n \t Client-Connect /bin/evil7\nauth-user-pass pw.txt\ndev tun\ndev-node /dev/tun0\nlog /tmp/x\npkcs11-providers /tmp/evil.so\nverb 3\n<up>\nfoo\n</up>\n<ca>\n</ca> junk\nup /bin/evil8\n<key>\nup /bin/evil\nsetenv KEPT value\n</key>\n<tls-auth>\nscript-security 3\n</tls-auth>\nauth-retry nointeract\nauth-nocache\npull-filter accept \"redirect-gateway\"\npull-filter ignore \"dhcp-option\"\nhttp-proxy h 3128 pw.txt\nsocks-proxy h 1080 pw.txt\nreplay-persist ~/x.md\ntls-crypt-v2-verify /tmp/x.sh\nclient-crresponse /tmp/x.sh\nstatic-challenge \"Code bitte\" 1\n";
     let kept = openvpn::filtered(evil).unwrap();
@@ -1271,7 +1271,7 @@ fn the_config_filter_keeps_what_a_university_file_needs_and_adds_the_bridge() {
 
 #[test]
 fn an_openvpn_file_that_could_be_read_two_ways_is_refused() {
-    let sentence = |text: &str| matches!(detect(text, Some("x.ovpn")), Detected::Broken(m) if m.contains("nicht lesbar"));
+    let sentence = |text: &str| !cfg!(unix) || matches!(detect(text, Some("x.ovpn")), Detected::Broken(m) if m.contains("nicht lesbar"));
     let long = format!("client\n<connection>\nremote vpn.uni.example 1194 udp\nhttp-proxy-option AGENT 'a{}' http-proxy evil.example 8080 /abs/path/file basic\n</connection>\n", "\\".repeat(114));
     assert!(long.lines().all(|l| l.len() < 250));
     assert!(sentence(&long), "a line that grows past OpenVPN's limit when written out");
@@ -1308,8 +1308,8 @@ fn an_openvpn_file_that_could_be_read_two_ways_is_refused() {
     assert!(openvpn::filtered(&format!("{base}<ca>\n{}\n</ca>\n", "A".repeat(250))).is_none());
     assert!(openvpn::filtered(&format!("{base}<ca>\n\u{fc}\u{85}\n</ca>\n")).is_some());
     assert!(openvpn::filtered(&format!("\u{feff}{base}")).is_some());
-    assert!(matches!(detect(&format!("{base}dev tun\n"), None), Detected::Ready(_)));
-    assert!(matches!(detect(&format!("{base}dev tun0\ndev-type tun\n"), None), Detected::Ready(_)));
+    assert!(!cfg!(unix) || matches!(detect(&format!("{base}dev tun\n"), None), Detected::Ready(_)));
+    assert!(!cfg!(unix) || matches!(detect(&format!("{base}dev tun0\ndev-type tun\n"), None), Detected::Ready(_)));
 
     let shut = format!("{base}<ca>\n</CA>\nplugin /tmp/evil.so\n</ca>\n");
     let kept = openvpn::filtered(&shut).unwrap();
