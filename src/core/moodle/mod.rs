@@ -629,7 +629,19 @@ pub fn load_cache(site: &str) -> Option<Listing> {
     (listing.site == site).then_some(listing)
 }
 
-pub fn save_cache(listing: &Listing) {
+static CACHE_TURN: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
+
+/// Changes whenever the cache is forgotten; pass it to `save_cache`.
+pub fn cache_turn() -> u64 {
+    *CACHE_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keeps the list for the next start, unless the cache was forgotten since `turn`.
+pub fn save_cache(listing: &Listing, turn: u64) {
+    let current = CACHE_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *current != turn {
+        return;
+    }
     if let Some(path) = cache_file() {
         let _ = path.parent().map(std::fs::create_dir_all);
         if let Ok(bytes) = serde_json::to_vec(listing) {
@@ -639,6 +651,8 @@ pub fn save_cache(listing: &Listing) {
 }
 
 pub fn forget_cache() {
+    let mut current = CACHE_TURN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    *current += 1;
     if let Some(path) = cache_file() {
         let _ = std::fs::remove_file(path);
     }

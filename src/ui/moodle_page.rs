@@ -117,7 +117,7 @@ pub struct MoodlePage {
     marked: BTreeSet<Arc<str>>,
     anchor: Option<usize>,
     bulk: Option<Bulk>,
-    confirm: Option<(Vec<Arc<str>>, bool)>,
+    confirm: Option<(Vec<Arc<str>>, bool, bool)>,
     failed: Vec<Arc<str>>,
     cancel_refresh: Arc<AtomicBool>,
     arrived: HashMap<Arc<str>, PathBuf>,
@@ -418,6 +418,7 @@ impl MoodlePage {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel_refresh = cancel.clone();
         let asked = (account.site.clone(), account.token.clone());
+        let cancel_now = cancel.clone();
         let task = cx.background_spawn(async move {
             let listing = Client::new(site.clone(), account.token).listing(&cancel)?;
             let keys: Vec<Arc<str>> = listing.files.iter().map(|f| Arc::from(f.key(&site.key()))).collect();
@@ -428,15 +429,18 @@ impl MoodlePage {
             let result = task.await;
             let _ = page.update(cx, |p, cx| {
                 p.loading = false;
-                if p.account.as_ref().map(|a| (a.site.clone(), a.token.clone())) != Some(asked) {
-                    p.refresh(cx);
+                if cancel_now.load(Ordering::Relaxed) || !Arc::ptr_eq(&p.cancel_refresh, &cancel_now) || p.account.as_ref().map(|a| (a.site.clone(), a.token.clone())) != Some(asked) {
+                    if p.account.is_some() {
+                        p.refresh(cx);
+                    }
+                    cx.notify();
                     return;
                 }
                 match result {
                     Ok((listing, keys, present)) => {
                         p.problem = None;
-                        let saved = listing.clone();
-                        cx.background_spawn(async move { moodle::save_cache(&saved) }).detach();
+                        let (saved, turn) = (listing.clone(), moodle::cache_turn());
+                        cx.background_spawn(async move { moodle::save_cache(&saved, turn) }).detach();
                         p.apply(listing, keys, present);
                     }
                     Err(Error::Cancelled) => {}
@@ -682,11 +686,13 @@ impl MoodlePage {
             }
         });
         if jobs.is_empty() {
+            self.confirm = None;
+            cx.notify();
             return;
         }
         let bytes: u64 = jobs.iter().map(|j| j.1.size).sum();
         if !confirmed && (jobs.len() > DIRECT_FILES || bytes > DIRECT_BYTES) {
-            self.confirm = Some((jobs.iter().map(|j| j.0.clone()).collect(), sort));
+            self.confirm = Some((jobs.iter().map(|j| j.0.clone()).collect(), sort, again));
             cx.notify();
             return;
         }
@@ -799,7 +805,7 @@ impl MoodlePage {
                 self.load(keys, sort, false, cx);
             }
             State::Done | State::Got => {
-                if let Some(path) = record::with(|r| r.files.get(key.as_ref()).map(|g| g.path.clone())).filter(|p| p.exists()) {
+                if let Some(path) = self.saved_path(&key) {
                     if other {
                         library::reveal(&path);
                     } else {
@@ -810,6 +816,10 @@ impl MoodlePage {
                 }
             }
         }
+    }
+
+    fn saved_path(&self, key: &Arc<str>) -> Option<PathBuf> {
+        self.arrived.get(key).cloned().or_else(|| record::with(|r| r.files.get(key.as_ref()).map(|g| g.path.clone()))).filter(|p| p.exists())
     }
 
     fn row_index(&self, key: &RowKey) -> Option<usize> {
@@ -1064,7 +1074,7 @@ impl MoodlePage {
                     cx.notify();
                 })))
                 .into_any_element()
-        } else if let Some((keys, sort)) = self.confirm.clone() {
+        } else if let Some((keys, sort, again)) = self.confirm.clone() {
             let picked: Vec<&RemoteFile> = keys.iter().filter_map(|k| self.index.get(k)).filter_map(|i| self.listing.as_ref().and_then(|l| l.files.get(*i))).collect();
             let bytes: u64 = picked.iter().map(|f| f.size).sum();
             let courses: HashSet<i64> = picked.iter().map(|f| f.course).collect();
@@ -1074,7 +1084,7 @@ impl MoodlePage {
                 .items_center()
                 .gap(px(space::S))
                 .child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).child(trf("%@ Dateien aus %@ Kursen, %@ laden?", &[&keys.len().to_string(), &courses.len().to_string(), &size_label(bytes)])))
-                .child(Button::new("moodle-confirm").primary().small().label(tr("Laden")).on_click(cx.listener(move |p, _, _, cx| p.load(keys.clone(), sort, true, cx))))
+                .child(Button::new("moodle-confirm").primary().small().label(tr("Laden")).on_click(cx.listener(move |p, _, _, cx| p.fetch(keys.clone(), sort, true, again, cx))))
                 .child(Button::new("moodle-confirm-no").small().label(tr("Abbrechen")).on_click(cx.listener(|p, _, _, cx| {
                     p.confirm = None;
                     cx.notify();
@@ -1194,7 +1204,7 @@ impl MoodlePage {
         let url = page.site().zip(page.listing.as_ref().and_then(|l| l.files.get(index).cloned())).map(|(s, f)| moodle::activity_url(&s, &f));
         let many = page.marked.len() > 1 && page.marked.contains(&key);
         let keys: Vec<Arc<str>> = if many { page.marked.iter().cloned().collect() } else { vec![key.clone()] };
-        let path = record::with(|r| r.files.get(key.as_ref()).map(|g| g.path.clone())).filter(|p| p.exists());
+        let path = page.saved_path(&key);
         let mut menu = menu;
         match state {
             State::New | State::Newer => {

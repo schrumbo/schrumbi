@@ -129,6 +129,7 @@ pub fn init(cx: &mut App) {
     quit_on_terminate(cx);
     cx.on_app_quit(|_| {
         crate::core::prefs::flush();
+        crate::core::moodle::record::flush();
         async {}
     })
     .detach();

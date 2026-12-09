@@ -108,6 +108,23 @@ pub fn moved(from: &Path, to: &Path) {
 }
 
 static WRITER: Mutex<()> = Mutex::new(());
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
+
+/// Writes what is still waiting for the background writer; called when the app quits.
+pub fn flush() {
+    let _turn = WRITER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let generation = GENERATION.load(Ordering::Relaxed);
+    if WRITTEN.load(Ordering::Relaxed) == generation {
+        return;
+    }
+    let bytes = serde_json::to_vec(&*RECORD.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    if let (Some(path), Ok(bytes)) = (file(), bytes) {
+        let _ = path.parent().map(std::fs::create_dir_all);
+        if super::super::note_buffer::write_atomic(&path, &bytes).is_ok() {
+            WRITTEN.store(generation, Ordering::Relaxed);
+        }
+    }
+}
 
 fn save(record: &Record) {
     let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
@@ -118,6 +135,8 @@ fn save(record: &Record) {
             return;
         }
         let _ = path.parent().map(std::fs::create_dir_all);
-        let _ = super::super::note_buffer::write_atomic(&path, &bytes);
+        if super::super::note_buffer::write_atomic(&path, &bytes).is_ok() {
+            WRITTEN.store(generation, Ordering::Relaxed);
+        }
     });
 }
