@@ -2343,7 +2343,6 @@
   "Über das Uni-Netz verbinden…": "Connect through the university network…",
   "Moodle nur im Uni-Netz erreichbar?": "Moodle only reachable on the university network?",
   "Über das Uni-Netz verbinden": "Connect through the university network",
-  "Proxy-Adresse, z. B. socks5://proxy.uni-beispiel.de:1080, oder Inhalt der WireGuard-Datei": "Proxy address, e.g. socks5://proxy.uni-example.edu:1080, or the content of the WireGuard file",
   "Gib die Moodle-Adresse ein, dann kann Schrumbi die Verbindung prüfen.": "Enter the Moodle address so Schrumbi can check the connection.",
   "Schrumbi konnte den Zugang nicht speichern.": "Schrumbi couldn't save the access.",
   "Schrumbi konnte den Zugang nicht entfernen.": "Schrumbi couldn't remove the access.",
@@ -2395,5 +2394,7 @@
   "Die Datei bekommst du beim Rechenzentrum deiner Uni.": "Your university's IT service gives you the file.",
   "Das ist die Adresse von Moodle. Hier gehört der Zugang deiner Uni hin: eine WireGuard-Datei oder eine Proxy-Adresse.": "This is the address of Moodle. This place needs your university's access: a WireGuard file or a proxy address.",
   "Das ist eine Webadresse, keine Proxy-Adresse. Eine Proxy-Adresse sieht so aus: proxy.uni-beispiel.de:3128.": "This is a web address, not a proxy address. A proxy address looks like this: proxy.uni-example.edu:3128.",
-  "Proxy-Adresse oder Inhalt der WireGuard-Datei": "Proxy address or the contents of the WireGuard file"
+  "Proxy-Adresse oder Inhalt der WireGuard-Datei": "Proxy address or the contents of the WireGuard file",
+  "Gerade ist kein Internet da. Sobald es wieder da ist, klappt es von selbst.": "There is no internet right now. As soon as it is back, this works by itself.",
+  "Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal.": "No answer came through the university network just now. Try again in a moment."
 }

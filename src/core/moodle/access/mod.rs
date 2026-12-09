@@ -149,15 +149,25 @@ pub enum Detected {
     Broken(String),
 }
 
+fn split_userinfo(rest: &str) -> (Option<&str>, &str) {
+    match rest.rsplit_once('@') {
+        Some((creds, tail)) if !creds.is_empty() && !tail.is_empty() => (Some(creds), tail),
+        _ => (None, rest),
+    }
+}
+
 fn web_address(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"));
-    let host = rest.unwrap_or(&lower).split(['/', '?', '#', ':', '@']).next().unwrap_or_default();
-    let path = rest.and_then(|r| r.find(['/', '?', '#']).map(|i| r.get(i..).unwrap_or_default())).unwrap_or_default();
-    if host.split(['.', '-']).any(|part| part == "moodle" || part == "elearning" || part == "lms") {
+    let (creds, tail) = split_userinfo(rest.unwrap_or(&lower));
+    let cut = tail.find(['/', '?', '#']).unwrap_or(tail.len());
+    let (hostport, path) = (tail.get(..cut).unwrap_or_default(), tail.get(cut..).unwrap_or_default());
+    let (host, port) = hostport.rsplit_once(':').map_or((hostport, None), |(h, p)| (h, Some(p)));
+    let web_port = matches!(port, None | Some("80" | "443"));
+    if creds.is_none() && web_port && host.split(['.', '-']).any(|part| part == "moodle" || part == "elearning" || part == "lms") {
         return Some(tr("Das ist die Adresse von Moodle. Hier gehört der Zugang deiner Uni hin: eine WireGuard-Datei oder eine Proxy-Adresse."));
     }
-    (rest.is_some() && !matches!(path, "" | "/")).then(|| tr("Das ist eine Webadresse, keine Proxy-Adresse. Eine Proxy-Adresse sieht so aus: proxy.uni-beispiel.de:3128."))
+    (rest.is_some() && creds.is_none() && !matches!(path, "" | "/")).then(|| tr("Das ist eine Webadresse, keine Proxy-Adresse. Eine Proxy-Adresse sieht so aus: proxy.uni-beispiel.de:3128."))
 }
 
 fn proxy_from(text: &str) -> Option<Result<Proxy, String>> {
@@ -175,11 +185,8 @@ fn proxy_from(text: &str) -> Option<Result<Proxy, String>> {
     if rest.contains(char::is_whitespace) || rest.is_empty() {
         return None;
     }
-    let rest = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let (creds, hostport) = match rest.rsplit_once('@') {
-        Some((c, h)) => (Some(c), h),
-        None => (None, rest),
-    };
+    let (creds, tail) = split_userinfo(rest);
+    let hostport = tail.split(['/', '?', '#']).next().unwrap_or_default();
     let (host, port) = if let Some(inner) = hostport.strip_prefix('[') {
         let (h, after) = inner.split_once(']')?;
         (h.to_string(), after.strip_prefix(':').map(str::to_string))
@@ -401,12 +408,18 @@ pub fn trouble(route: &Route) -> String {
     let Some(health) = &route.health else {
         return tr("Der Proxy antwortet nicht. Prüfe die Adresse.");
     };
-    let problem = health.lock().unwrap_or_else(std::sync::PoisonError::into_inner).problem;
+    let (problem, up) = {
+        let h = health.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (h.problem, h.handshake.is_some())
+    };
     match problem {
+        Some(stack::Problem::NoServer | stack::Problem::NoHandshake) if stack::offline() => tr("Gerade ist kein Internet da. Sobald es wieder da ist, klappt es von selbst."),
         Some(stack::Problem::UnknownName) => tr("Das Uni-Netz ist erreichbar, aber diese Moodle-Adresse kennt es nicht."),
         Some(stack::Problem::NoServer) => tr("Das Uni-Netz ist nicht erreichbar: Den Server aus der Datei gibt es nicht. Prüfe die Datei."),
         Some(stack::Problem::NoHandshake) => tr("Das Uni-Netz ist nicht erreichbar. Prüfe die Datei, vielleicht ist sie abgelaufen."),
-        Some(stack::Problem::NoAnswer) | None => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
+        Some(stack::Problem::NoAnswer) => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
+        None if up => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
+        None => tr("Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal."),
     }
 }
 

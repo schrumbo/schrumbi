@@ -52,6 +52,11 @@ pub struct Health {
 
 pub type Shared = Arc<Mutex<Health>>;
 
+/// Whether this computer has no way out at all; asks the system for a route and sends nothing.
+pub fn offline() -> bool {
+    std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).and_then(|s| s.connect((Ipv4Addr::new(192, 0, 2, 1), 9))).is_err()
+}
+
 fn health(shared: &Shared, f: impl FnOnce(&mut Health)) {
     f(&mut shared.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
 }

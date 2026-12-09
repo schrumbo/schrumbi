@@ -309,6 +309,9 @@ impl MoodleAccess {
     }
 
     fn remove(&mut self, cx: &mut Context<Self>) {
+        if self.check == Check::Running {
+            return;
+        }
         self.run += 1;
         self.check = Check::Idle;
         self.replacing = false;
@@ -471,7 +474,7 @@ impl MoodleAccess {
                     .p(px(space::M))
                     .rounded(px(radius::CONTROL))
                     .bg(t.ink.opacity(tint::QUIET_BOX))
-                    .child(div().flex().items_center().gap(px(space::S)).child(div().flex_1().font_weight(FontWeight::MEDIUM).child(tr("Moodle läuft über das Uni-Netz."))).child(link_button("moodle-access-remove", tr("Entfernen"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(|p, _, _, cx| p.remove(cx)))))
+                    .child(div().flex().items_center().gap(px(space::S)).child(div().flex_1().font_weight(FontWeight::MEDIUM).child(tr("Moodle läuft über das Uni-Netz."))).child(link_button("moodle-access-remove", tr("Entfernen"), t).text_size(px(font::CALLOUT)).when(running, |b| b.opacity(tint::DISABLED).cursor_default()).on_click(cx.listener(|p, _, _, cx| p.remove(cx)))))
                     .child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(saved.summary())),
             )
             .when(self.known_address.is_none(), |d| d.child(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(tr("Moodle-Adresse"))).child(Input::new(&self.address).disabled(running))))
@@ -489,7 +492,7 @@ impl MoodleAccess {
                         cx.notify();
                     })))
                     .child(div().flex_1())
-                    .child(Button::new("moodle-access-done").primary().label(tr("Fertig")).track_focus(&self.primary).on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed)))),
+                    .child(Button::new("moodle-access-done").primary().label(tr("Fertig")).track_focus(&self.primary).disabled(running).on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed)))),
             )
             .when(signed_in, |d| d.child(caption(tr("„In Moodle öffnen“ startet deinen Browser. Der nutzt diesen Zugang nicht."), t)))
     }

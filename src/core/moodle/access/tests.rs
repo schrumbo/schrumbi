@@ -92,6 +92,11 @@ fn any_handed_over_text_is_recognised() {
         assert!(matches!(detect(moodle, None), Detected::Broken(ref m) if m.contains("Adresse von Moodle")), "{moodle}");
     }
     assert!(matches!(detect("https://www.uni-beispiel.de/it/vpn", None), Detected::Broken(ref m) if m.contains("Webadresse")));
+    assert_eq!(proxy("lms-proxy.uni-beispiel.de:3128").host, "lms-proxy.uni-beispiel.de");
+    assert_eq!(proxy("http://moodle-user:pw@proxy.uni-beispiel.de:3128").user, "moodle-user");
+    let slash = proxy("socks5://anna:ge/heim?#@proxy.uni.de:1080");
+    assert_eq!((slash.password.as_str(), slash.host.as_str(), slash.port), ("ge/heim?#", "proxy.uni.de", 1080));
+    assert_eq!(ureq::Proxy::new(&slash.url()).unwrap().password(), Some("ge/heim?#"));
 }
 
 #[test]
