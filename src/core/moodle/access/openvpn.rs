@@ -252,10 +252,11 @@ fn emit(items: &[Item], options: &[&str], blocks: &[&str], out: &mut String) {
 pub(crate) fn filtered(config: &str) -> Option<String> {
     let scan = scan(config);
     let mut out = String::new();
-    scan.safe.then(|| {
-        emit(&scan.items, ALLOWED, BLOCKS, &mut out);
-        out
-    })
+    if !scan.safe {
+        return None;
+    }
+    emit(&scan.items, ALLOWED, BLOCKS, &mut out);
+    out.lines().all(|l| l.len() < LINE_LIMIT).then_some(out)
 }
 
 /// What is only known when OpenVPN starts.
@@ -382,7 +383,7 @@ fn references_files(config: &str) -> bool {
 
 /// Reads an OpenVPN file as an access; files Schrumbi cannot read safely, files that point to other files and files without a server get one plain sentence.
 pub(crate) fn detect(text: &str, file_name: Option<&str>) -> Detected {
-    if !scan(text).safe {
+    if !scan(text).safe || filtered(text).is_none() {
         return Detected::Broken(tr("Diese OpenVPN-Datei kann Schrumbi nicht sicher lesen. Lade bei deiner Uni bitte eine neue herunter."));
     }
     if references_files(text) {
