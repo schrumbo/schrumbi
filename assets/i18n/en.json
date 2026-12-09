@@ -2445,5 +2445,6 @@
   "Das ist eine Webadresse, keine Proxy-Adresse. Eine Proxy-Adresse sieht so aus: proxy.uni-beispiel.de:3128.": "This is a web address, not a proxy address. A proxy address looks like this: proxy.uni-example.edu:3128.",
   "Proxy-Adresse oder Inhalt der WireGuard-Datei": "Proxy address or the contents of the WireGuard file",
   "Gerade ist kein Internet da. Sobald es wieder da ist, klappt es von selbst.": "There is no internet right now. As soon as it is back, this works by itself.",
-  "Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal.": "No answer came through the university network just now. Try again in a moment."
+  "Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal.": "No answer came through the university network just now. Try again in a moment.",
+  "Die Verbindung zum Uni-Netz ist abgebrochen. Schrumbi verbindet beim nächsten Mal neu.": "The connection to the university network dropped. Schrumbi reconnects next time."
 }

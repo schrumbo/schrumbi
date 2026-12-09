@@ -30,6 +30,10 @@ impl AssetSource for Assets {
 }
 
 fn main() {
+    #[cfg(unix)]
+    if let Some(code) = core::moodle::access::bridge::entry() {
+        std::process::exit(code);
+    }
     core::ai::detect::widen_path();
     if let Some(code) = core::office::sheet::legacy_reader() {
         std::process::exit(code);

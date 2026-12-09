@@ -134,10 +134,15 @@ fn key_pair() -> (String, String) {
     (b64.encode(secret.to_bytes()), b64.encode(public.as_bytes()))
 }
 
+/// What runs on the server end of the mock university network: its name and the Moodle behind port 80.
+pub fn network_serve(moodle: SocketAddr) -> super::access::stack::Serve {
+    super::access::stack::Serve { listen: 80, forward: moodle, names: HashMap::from([(INTERNAL_HOST.to_string(), INTERNAL_IP)]), routed: Arc::new(mark_routed) }
+}
+
 /// Starts a mock university network around the Moodle at `moodle`: a WireGuard server and a proxy on 127.0.0.1,
 /// both letting only the Moodle's internal name through.
 pub fn network(moodle: SocketAddr) -> std::io::Result<Network> {
-    use super::access::stack::{Serve, Stack};
+    use super::access::stack::Stack;
     let (server_private, server_public) = key_pair();
     let (client_private, client_public) = key_pair();
     let preshared = key_pair().0;
@@ -146,7 +151,7 @@ pub fn network(moodle: SocketAddr) -> std::io::Result<Network> {
     std::thread::Builder::new().name("moodle-mock-network".into()).spawn(move || {
         let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
         rt.block_on(async move {
-            let serve = Serve { listen: 80, forward: moodle, names: HashMap::from([(INTERNAL_HOST.to_string(), INTERNAL_IP)]), routed: Arc::new(mark_routed) };
+            let serve = network_serve(moodle);
             let started = Stack::server(&server_private, &client_public, Some(&psk), (INTERNAL_IP.into(), 24), serve).await;
             let proxy = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await;
             let (stack, udp, proxy) = match (started, proxy) {

@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::i18n::{tr, trf};
 
+#[cfg(unix)]
+pub mod bridge;
 pub mod relay;
 pub mod socks;
 pub mod stack;
@@ -418,6 +420,7 @@ pub fn trouble(route: &Route) -> String {
         Some(stack::Problem::NoServer) => tr("Das Uni-Netz ist nicht erreichbar: Den Server aus der Datei gibt es nicht. Prüfe die Datei."),
         Some(stack::Problem::NoHandshake) => tr("Das Uni-Netz ist nicht erreichbar. Prüfe die Datei, vielleicht ist sie abgelaufen."),
         Some(stack::Problem::NoAnswer) => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
+        Some(stack::Problem::LinkGone) => tr("Die Verbindung zum Uni-Netz ist abgebrochen. Schrumbi verbindet beim nächsten Mal neu."),
         None if up => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
         None => tr("Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal."),
     }

@@ -349,3 +349,196 @@ fn a_large_file_streams_through_the_tunnel_and_cancels() {
     assert!(seen < 24 << 20);
     assert!(!dir.join("zwei.mp4").exists());
 }
+
+#[cfg(unix)]
+mod packets {
+    use std::net::SocketAddr;
+    use std::os::unix::net::{UnixDatagram, UnixStream};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::{Arc, Mutex};
+
+    use super::super::bridge::{Door, Guard, Hello, raise_buffers, run, send_hello};
+    use super::super::relay::{Start, Tunnel};
+    use super::super::stack::{Problem, Stack};
+    use super::*;
+
+    fn vars(more: &[(&str, &str)]) -> Vec<(String, String)> {
+        let mut v: Vec<(String, String)> = [("INTERNAL_IP4_ADDRESS", "10.0.0.7"), ("ifconfig_local", "10.8.0.2"), ("VPNPID", "4242"), ("PATH", "/usr/bin"), ("SECRET_TOKEN", "geheim"), ("HOME", "/home/beispiel")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        v.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        v
+    }
+
+    fn env_of(door: &Door, name: &str) -> String {
+        door.env().into_iter().find(|(k, _)| k == name).map(|(_, v)| v).unwrap()
+    }
+
+    async fn frame(stream: &mut tokio::net::UnixStream, packet: &[u8]) {
+        let mut head = (packet.len() as u16).to_be_bytes().to_vec();
+        head.extend_from_slice(packet);
+        stream.write_all(&head).await.unwrap();
+    }
+
+    async fn unframe(stream: &mut tokio::net::UnixStream) -> Vec<u8> {
+        let mut head = [0u8; 2];
+        stream.read_exact(&mut head).await.unwrap();
+        let mut body = vec![0u8; u16::from_be_bytes(head) as usize];
+        stream.read_exact(&mut body).await.unwrap();
+        body
+    }
+
+    fn packet(len: usize, seed: u8) -> Vec<u8> {
+        (0..len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
+    }
+
+    #[test]
+    fn bridge_hello_and_packets_both_ways() {
+        let door = Door::open().unwrap();
+        let path = env_of(&door, "SCHRUMBI_BRIDGE_SOCKET");
+        let token = env_of(&door, "SCHRUMBI_BRIDGE_TOKEN");
+        assert!(path.len() < 100 && std::path::Path::new(&path).exists());
+        assert!(!env_of(&door, "SCHRUMBI_BRIDGE_EXE").is_empty());
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(std::path::Path::new(&path).parent().unwrap()).unwrap().permissions()) & 0o777, 0o700);
+        let (program, fd) = UnixDatagram::pair().unwrap();
+        raise_buffers(&program);
+        raise_buffers(&fd);
+        program.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let wrong = UnixStream::connect(&path).unwrap();
+        send_hello(&wrong, "falsch", vars(&[])).unwrap();
+        let ours = UnixStream::connect(&path).unwrap();
+        send_hello(&ours, &token, vars(&[])).unwrap();
+        let bridge = std::thread::spawn(move || run(fd, ours, Guard::None));
+        rt().block_on(async {
+            let (mut stream, hello) = door.accept(Duration::from_secs(10)).await.unwrap();
+            let mut keys: Vec<&str> = hello.env.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["INTERNAL_IP4_ADDRESS", "VPNPID", "ifconfig_local"]);
+            assert_eq!(hello.env["INTERNAL_IP4_ADDRESS"], "10.0.0.7");
+            for (i, size) in [1usize, 1400, 65_000].into_iter().enumerate() {
+                let up = packet(size, i as u8);
+                program.send(&up).unwrap();
+                assert_eq!(unframe(&mut stream).await, up, "datagram to frame, {size}");
+                let down = packet(size, 100 + i as u8);
+                frame(&mut stream, &down).await;
+                let mut got = vec![0u8; 65_535];
+                let n = program.recv(&mut got).unwrap();
+                assert_eq!(&got[..n], &down[..], "frame to datagram, {size}");
+            }
+            let late = UnixStream::connect(&path).unwrap();
+            send_hello(&late, "falsch", vars(&[])).unwrap();
+            assert_eq!(door.accept(Duration::from_millis(300)).await.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+            drop(stream);
+        });
+        assert_eq!(bridge.join().unwrap(), 0);
+        let dir = std::path::Path::new(&path).parent().unwrap().to_path_buf();
+        drop(door);
+        assert!(!dir.exists());
+    }
+
+    #[test]
+    fn the_bridge_stops_when_the_program_side_is_gone() {
+        let (program, fd) = UnixDatagram::pair().unwrap();
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let bridge = std::thread::spawn(move || run(fd, ours, Guard::None));
+        drop(program);
+        let until = Instant::now() + Duration::from_secs(10);
+        while !bridge.is_finished() {
+            assert!(Instant::now() < until, "bridge did not stop");
+            let _ = std::io::Write::write_all(&mut &theirs, &[0, 4, 1, 2, 3, 4]);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(bridge.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn hello_variables_become_a_link() {
+        let hello = |pairs: &[(&str, &str)]| Hello { env: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+        let v4 = |a: [u8; 4]| IpAddr::from(a);
+        let (addresses, dns, mtu) = hello(&[("INTERNAL_IP4_ADDRESS", "10.1.2.3"), ("INTERNAL_IP4_NETMASKLEN", "24"), ("INTERNAL_IP6_ADDRESS", "fd00::5/64"), ("INTERNAL_IP4_DNS", "10.1.0.1 10.1.0.2"), ("INTERNAL_IP6_DNS", "fd00::1"), ("INTERNAL_IP4_MTU", "1300")]).link().unwrap();
+        assert_eq!(addresses, vec![(v4([10, 1, 2, 3]), 24), ("fd00::5".parse().unwrap(), 64)]);
+        assert_eq!(dns, vec![v4([10, 1, 0, 1]), v4([10, 1, 0, 2]), "fd00::1".parse().unwrap()]);
+        assert_eq!(mtu, 1300);
+        let (addresses, dns, mtu) = hello(&[("INTERNAL_IP4_ADDRESS", "10.1.2.3"), ("INTERNAL_IP4_NETMASK", "255.255.0.0"), ("INTERNAL_IP6_ADDRESS", "fd00::5")]).link().unwrap();
+        assert_eq!(addresses, vec![(v4([10, 1, 2, 3]), 16), ("fd00::5".parse().unwrap(), 128)]);
+        assert_eq!((dns.len(), mtu), (0, 1400));
+        assert_eq!(hello(&[("INTERNAL_IP4_ADDRESS", "10.1.2.3")]).link().unwrap().0, vec![(v4([10, 1, 2, 3]), 32)]);
+        let (addresses, dns, mtu) = hello(&[("ifconfig_local", "10.8.0.6"), ("ifconfig_netmask", "255.255.255.0"), ("ifconfig_ipv6_local", "fd00:8::6"), ("ifconfig_ipv6_netbits", "112"), ("TUNTAP_MTU", "1500"), ("foreign_option_2", "dhcp-option DNS 10.8.0.2"), ("foreign_option_1", "dhcp-option DNS 10.8.0.1"), ("foreign_option_3", "dhcp-option DOMAIN uni.example")]).link().unwrap();
+        assert_eq!(addresses, vec![(v4([10, 8, 0, 6]), 24), ("fd00:8::6".parse().unwrap(), 112)]);
+        assert_eq!(dns, vec![v4([10, 8, 0, 1]), v4([10, 8, 0, 2])]);
+        assert_eq!(mtu, 1500);
+        assert_eq!(hello(&[("INTERNAL_IP4_ADDRESS", "kaputt"), ("INTERNAL_IP4_DNS", "10.0.0.1")]).link(), None);
+        assert_eq!(hello(&[]).link(), None);
+    }
+
+    fn tunnel(moodle: SocketAddr, starts: Arc<AtomicUsize>, cuts: Arc<Mutex<Vec<UnixStream>>>) -> Start {
+        Arc::new(move |shared| {
+            let (starts, cuts) = (starts.clone(), cuts.clone());
+            Box::pin(async move {
+                starts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let (client_end, bridge_client) = UnixStream::pair()?;
+                let (bridge_server, server_end) = UnixStream::pair()?;
+                let (a, b) = UnixDatagram::pair()?;
+                cuts.lock().unwrap().push(bridge_client.try_clone()?);
+                std::thread::spawn(move || run(a, bridge_client, Guard::None));
+                std::thread::spawn(move || run(b, bridge_server, Guard::None));
+                client_end.set_nonblocking(true)?;
+                server_end.set_nonblocking(true)?;
+                let server = Stack::serve_packets(tokio::net::UnixStream::from_std(server_end)?, (Ipv4Addr::new(10, 77, 0, 1).into(), 24), mock::network_serve(moodle));
+                let (keep, cmds) = tokio::sync::mpsc::unbounded_channel();
+                tokio::spawn(async move {
+                    server.run(cmds, None).await;
+                    drop(keep);
+                });
+                Ok(Stack::packets(tokio::net::UnixStream::from_std(client_end)?, &[(Ipv4Addr::new(10, 77, 0, 2).into(), 32)], &[Ipv4Addr::new(10, 77, 0, 1).into()], 1400, shared))
+            })
+        })
+    }
+
+    type Rig = (mock::Server, Site, relay::Relay, Route, Arc<AtomicUsize>, Arc<Mutex<Vec<UnixStream>>>);
+
+    fn setup(big: u64) -> Rig {
+        let (server, site) = vpn_mock(big);
+        let moodle: SocketAddr = server.direct.trim_start_matches("http://").parse().unwrap();
+        let (starts, cuts) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
+        let relay = relay::Relay::open(None).unwrap();
+        relay.set_tunnel(Some(Tunnel::Start(tunnel(moodle, starts.clone(), cuts.clone()))));
+        let route = Route { proxy: ureq::Proxy::new(&relay.proxy_url()).unwrap(), outer: "127.0.0.1".into(), health: Some(relay.health.clone()) };
+        (server, site, relay, route, starts, cuts)
+    }
+
+    #[test]
+    fn login_and_download_through_a_packet_tunnel() {
+        let (_server, site, relay, route, starts, _) = setup(24 << 20);
+        let token = login_with(&site, USER, PASSWORD, Some(&route)).unwrap();
+        assert_eq!(token, mock::TOKEN);
+        assert!(relay.running());
+        let client = Client::with_route(site.clone(), token, Some(route.clone()));
+        let listing = client.listing(&AtomicBool::new(false)).unwrap();
+        assert_eq!((listing.courses.len(), listing.files.len()), (2, 7));
+        let dir = scratch("packets");
+        for file in &listing.files {
+            let started = Instant::now();
+            let path = client.download(file, &dir, &file.name, &AtomicBool::new(false), |_| {}).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), file.size);
+            if file.size == 24 << 20 {
+                eprintln!("24 MiB through the packet tunnel in {:?}", started.elapsed());
+            }
+        }
+        assert_eq!(login_with(&site, USER, "falsch", Some(&route)), Err(Error::WrongLogin));
+        let health = relay.health.lock().unwrap().clone();
+        assert!(health.handshake.is_some() && health.problem.is_none() && health.bytes > 0);
+        assert_eq!(starts.load(std::sync::atomic::Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn the_packet_tunnel_reports_a_dropped_link() {
+        let (_server, site, relay, route, starts, cuts) = setup(0);
+        assert!(login_with(&site, USER, PASSWORD, Some(&route)).is_ok());
+        cuts.lock().unwrap()[0].shutdown(std::net::Shutdown::Both).unwrap();
+        wait_until(|| relay.health.lock().unwrap().problem == Some(Problem::LinkGone));
+        assert!(trouble(&route).contains("abgebrochen"));
+        wait_until(|| !relay.running());
+        assert!(login_with(&site, USER, PASSWORD, Some(&route)).is_ok());
+        assert_eq!(starts.load(std::sync::atomic::Ordering::Relaxed), 2);
+        assert!(relay.health.lock().unwrap().problem.is_none());
+    }
+}

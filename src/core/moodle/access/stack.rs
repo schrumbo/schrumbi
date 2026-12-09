@@ -40,6 +40,8 @@ pub enum Problem {
     NoAnswer,
     /// The server address in the file could not be found.
     NoServer,
+    /// The program that carried the tunnel has ended.
+    LinkGone,
 }
 
 /// What the stack knows about its link, for the card and for error texts.
@@ -164,7 +166,7 @@ impl Device for Pipe {
 }
 
 /// The WireGuard side: encrypts what the stack sends and decrypts what arrives over UDP.
-struct Link {
+struct WgLink {
     tunn: Tunn,
     udp: UdpSocket,
     endpoint: Option<SocketAddr>,
@@ -172,7 +174,7 @@ struct Link {
     buf: Vec<u8>,
 }
 
-impl Link {
+impl WgLink {
     fn send(&mut self, data: &[u8]) {
         let Some(to) = self.endpoint else { return };
         let _ = if self.connected { self.udp.try_send(data) } else { self.udp.try_send_to(data, to) };
@@ -224,6 +226,185 @@ impl Link {
             self.send(&out);
         }
         self.buf = buf;
+    }
+}
+
+#[derive(Default)]
+struct Heard {
+    heard: bool,
+    bytes: u64,
+    closed: bool,
+}
+
+#[cfg(unix)]
+const QUEUED: usize = 4 << 20;
+
+/// Raw IP packets over a unix stream, each framed as a big-endian `u16` length and the packet.
+#[cfg(unix)]
+struct PacketLink {
+    stream: tokio::net::UnixStream,
+    out: VecDeque<u8>,
+    inbuf: Vec<u8>,
+    chunk: Vec<u8>,
+    open: bool,
+}
+
+#[cfg(unix)]
+#[cfg_attr(not(test), allow(dead_code))]
+impl PacketLink {
+    fn new(stream: tokio::net::UnixStream) -> PacketLink {
+        PacketLink { stream, out: VecDeque::new(), inbuf: Vec::new(), chunk: vec![0u8; CHUNK], open: true }
+    }
+
+    fn outgoing(&mut self, packet: &[u8]) {
+        let Ok(len) = u16::try_from(packet.len()) else { return };
+        if !self.open || packet.is_empty() || self.out.len() + packet.len() + 2 > QUEUED {
+            return;
+        }
+        self.out.extend(len.to_be_bytes());
+        self.out.extend(packet);
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        while !self.out.is_empty() {
+            let (head, _) = self.out.as_slices();
+            match self.stream.try_write(head) {
+                Ok(0) => {
+                    self.open = false;
+                    break;
+                }
+                Ok(n) => {
+                    self.out.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.open = false;
+                    self.out.clear();
+                    break;
+                }
+            }
+        }
+    }
+
+    fn frames(&mut self, into: &mut VecDeque<Vec<u8>>) -> u64 {
+        let (mut at, mut bytes) = (0, 0);
+        while let Some(head) = self.inbuf.get(at..at + 2) {
+            let len = u16::from_be_bytes([head[0], head[1]]) as usize;
+            let Some(body) = self.inbuf.get(at + 2..at + 2 + len) else { break };
+            if len > 0 {
+                into.push_back(body.to_vec());
+                bytes += len as u64;
+            }
+            at += 2 + len;
+        }
+        self.inbuf.drain(..at);
+        bytes
+    }
+
+    async fn receive(&mut self, into: &mut VecDeque<Vec<u8>>) -> Heard {
+        loop {
+            if !self.open {
+                return Heard { closed: true, ..Heard::default() };
+            }
+            let interest = if self.out.is_empty() { tokio::io::Interest::READABLE } else { tokio::io::Interest::READABLE | tokio::io::Interest::WRITABLE };
+            let Ok(ready) = self.stream.ready(interest).await else {
+                self.open = false;
+                continue;
+            };
+            if ready.is_writable() {
+                self.flush();
+            }
+            if !ready.is_readable() {
+                continue;
+            }
+            let mut read = false;
+            loop {
+                match self.stream.try_read(&mut self.chunk) {
+                    Ok(0) => {
+                        self.open = false;
+                        break;
+                    }
+                    Ok(n) => {
+                        self.inbuf.extend_from_slice(&self.chunk[..n]);
+                        read = true;
+                        if n < self.chunk.len() {
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        self.open = false;
+                        break;
+                    }
+                }
+            }
+            if read || !self.open {
+                let bytes = self.frames(into);
+                return Heard { heard: read, bytes, closed: !self.open };
+            }
+        }
+    }
+}
+
+/// What carries the stack's packets: WireGuard over UDP, or raw packets from a program on this computer.
+enum Link {
+    WireGuard(Box<WgLink>),
+    #[cfg(unix)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    Packets(PacketLink),
+}
+
+impl Link {
+    fn wireguard(&mut self) -> Option<&mut WgLink> {
+        match self {
+            Link::WireGuard(l) => Some(l),
+            #[cfg(unix)]
+            Link::Packets(_) => None,
+        }
+    }
+
+    fn outgoing(&mut self, packet: &[u8]) {
+        match self {
+            Link::WireGuard(l) => l.outgoing(packet),
+            #[cfg(unix)]
+            Link::Packets(l) => l.outgoing(packet),
+        }
+    }
+
+    fn tick(&mut self) {
+        match self {
+            Link::WireGuard(l) => l.tick(),
+            #[cfg(unix)]
+            Link::Packets(_) => {}
+        }
+    }
+
+    fn handshaken(&self) -> bool {
+        match self {
+            Link::WireGuard(l) => l.tunn.time_since_last_handshake().is_some(),
+            #[cfg(unix)]
+            Link::Packets(l) => l.open,
+        }
+    }
+
+    async fn receive(&mut self, buf: &mut [u8], into: &mut VecDeque<Vec<u8>>) -> Heard {
+        match self {
+            Link::WireGuard(l) => {
+                let Ok((n, from)) = l.udp.recv_from(buf).await else { return Heard::default() };
+                let mut bytes = if l.incoming(from, &buf[..n], into) { n as u64 } else { 0 };
+                while let Ok((n, from)) = l.udp.try_recv_from(buf) {
+                    if l.incoming(from, &buf[..n], into) {
+                        bytes += n as u64;
+                    }
+                }
+                Heard { heard: true, bytes, closed: false }
+            }
+            #[cfg(unix)]
+            Link::Packets(l) => l.receive(into).await,
+        }
     }
 }
 
@@ -407,7 +588,7 @@ impl Stack {
         };
         let udp = bind_for(endpoint).await?;
         let tunn = tunn(&config.private_key, &config.peer_key, config.preshared_key.as_deref(), config.keepalive)?;
-        let link = Link { tunn, udp, endpoint: Some(endpoint), connected: true, buf: vec![0u8; 65_600] };
+        let link = Link::WireGuard(Box::new(WgLink { tunn, udp, endpoint: Some(endpoint), connected: true, buf: vec![0u8; 65_600] }));
         let mut stack = Stack::build(link, &config.addresses, &config.dns, config.mtu.unwrap_or(1420) as usize, None, shared);
         stack.endpoint_name = config.endpoint.clone();
         Ok(stack)
@@ -417,8 +598,22 @@ impl Stack {
     pub async fn server(own_key: &str, peer_key: &str, preshared: Option<&str>, address: (IpAddr, u8), serve: Serve) -> io::Result<(Stack, SocketAddr)> {
         let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let at = udp.local_addr()?;
-        let link = Link { tunn: tunn(own_key, peer_key, preshared, None)?, udp, endpoint: None, connected: false, buf: vec![0u8; 65_600] };
+        let link = Link::WireGuard(Box::new(WgLink { tunn: tunn(own_key, peer_key, preshared, None)?, udp, endpoint: None, connected: false, buf: vec![0u8; 65_600] }));
         Ok((Stack::build(link, &[address], &[], 1420, Some(serve), Shared::default()), at))
+    }
+
+    /// The client end on raw IP packets from a program on this computer, framed over `stream`.
+    #[cfg(unix)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn packets(stream: tokio::net::UnixStream, addresses: &[(IpAddr, u8)], dns: &[IpAddr], mtu: usize, shared: Shared) -> Stack {
+        Stack::build(Link::Packets(PacketLink::new(stream)), addresses, dns, mtu, None, shared)
+    }
+
+    /// The server end of a test or mock network on raw IP packets: answers names and passes connections on.
+    #[cfg(unix)]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn serve_packets(stream: tokio::net::UnixStream, address: (IpAddr, u8), serve: Serve) -> Stack {
+        Stack::build(Link::Packets(PacketLink::new(stream)), &[address], &[], 1420, Some(serve), Shared::default())
     }
 
     fn tcp_socket() -> tcp::Socket<'static> {
@@ -479,7 +674,7 @@ impl Stack {
     }
 
     fn handshaken(&self) -> bool {
-        self.link.tunn.time_since_last_handshake().is_some()
+        self.link.handshaken()
     }
 
     fn advance_dials(&mut self, now: Instant) {
@@ -670,15 +865,16 @@ impl Stack {
     }
 
     async fn rebind(&mut self) {
-        if !self.link.connected {
+        if !self.link.wireguard().is_some_and(|l| l.connected) {
             return;
         }
         if let Ok(to) = resolve(&self.endpoint_name).await
             && let Ok(udp) = bind_for(to).await
+            && let Some(link) = self.link.wireguard()
         {
-            self.link.udp = udp;
-            self.link.endpoint = Some(to);
-            self.link.outgoing(&[]);
+            link.udp = udp;
+            link.endpoint = Some(to);
+            link.outgoing(&[]);
         }
     }
 
@@ -691,6 +887,7 @@ impl Stack {
         let mut heard = Instant::now();
         let mut busy_since = None::<Instant>;
         let mut rebound = Instant::now();
+        let mut lost = false;
         loop {
             self.poll();
             let now = Instant::now();
@@ -724,23 +921,20 @@ impl Stack {
             }
             let smol_delay = self.iface.poll_delay(now_smol(self.started), &self.sockets).map_or(TICK, |d| Duration::from_micros(d.total_micros()));
             let delay = smol_delay.min(TICK.saturating_sub(now.duration_since(last_tick)));
-            let udp = &self.link.udp;
             tokio::select! {
-                got = udp.recv_from(&mut buf) => {
-                    if let Ok((n, from)) = got {
+                got = self.link.receive(&mut buf, &mut self.dev.rx) => {
+                    if got.heard {
                         heard = Instant::now();
-                        let mut got = if self.link.incoming(from, &buf[..n], &mut self.dev.rx) { n as u64 } else { 0 };
-                        while let Ok((n, from)) = self.link.udp.try_recv_from(&mut buf) {
-                            if self.link.incoming(from, &buf[..n], &mut self.dev.rx) {
-                                got += n as u64;
-                            }
-                        }
-                        if got > 0 && self.handshaken() {
-                            health(&self.shared, |h| {
-                                h.bytes += got;
-                                h.handshake = Some(Instant::now());
-                            });
-                        }
+                    }
+                    if got.bytes > 0 && self.handshaken() {
+                        health(&self.shared, |h| {
+                            h.bytes += got.bytes;
+                            h.handshake = Some(Instant::now());
+                        });
+                    }
+                    if got.closed {
+                        lost = true;
+                        break;
                     }
                 }
                 cmd = cmds.recv() => match cmd {
@@ -756,6 +950,9 @@ impl Stack {
         }
         for d in std::mem::take(&mut self.dials) {
             let _ = d.reply.send(Err(reply::NETWORK));
+        }
+        if lost {
+            health(&self.shared, |h| h.problem = Some(Problem::LinkGone));
         }
     }
 }
