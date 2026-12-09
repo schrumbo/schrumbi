@@ -55,6 +55,8 @@
   "Keine Notiz offen": "No note open",
   "Wähle links eine Notiz oder lege mit %@ eine neue an.": "Pick a note on the left or press %@ to create one.",
   "Wähle links eine Notiz oder lege eine neue an.": "Pick a note on the left or create a new one.",
+  "Blende die Dateien ein oder lege mit %@ eine neue Notiz an.": "Show the files or press %@ to create a new note.",
+  "Blende die Dateien ein oder lege eine neue Notiz an.": "Show the files or create a new note.",
   "Unbenannt": "Untitled",
   "Alles erledigt": "All done",
   "In deinen Notizen ist keine Aufgabe mehr offen.": "No task is open in your notes.",

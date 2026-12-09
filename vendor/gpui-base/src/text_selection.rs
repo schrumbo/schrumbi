@@ -2885,7 +2885,10 @@ impl TextSelection {
     /// Ends the current drag while leaving its selection visible.
     pub fn end(window: &mut Window, cx: &mut App) {
         if let Some(state) = live_text_selection_state(window, cx) {
-            state.update(cx, |state, cx| state.end(cx));
+            state.update(cx, |state, cx| {
+                state.mouse_down_prepared = false;
+                state.end(cx)
+            });
         }
     }
 
@@ -3420,6 +3423,13 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
             // Moving the pointer only moves a selection being made.
             && state.read(cx).is_selecting
         {
+            if event.pressed_button != Some(MouseButton::Left) && !window.has_long_press_capture(&state) {
+                state.update(cx, |state, cx| {
+                    state.mouse_down_prepared = false;
+                    state.end(cx)
+                });
+                return;
+            }
             state.update(cx, |state, cx| {
                 // A handle drag maps the pointer through the handle's offset;
                 // the raw pointer must not fight it.

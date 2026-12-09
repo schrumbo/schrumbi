@@ -569,7 +569,7 @@ impl Render for MainWindow {
                     cx.propagate();
                     return;
                 }
-                super::drive::copy(super::selectable::without_room(&text).to_string(), cx);
+                super::drive::copy(super::selectable::copy_text(&text), cx);
             })
             .on_action(cx.listener(|this, _: &SearchUp, _, cx| this.step_results(-1, cx)))
             .on_action(cx.listener(|this, _: &SearchDown, _, cx| this.step_results(1, cx)))

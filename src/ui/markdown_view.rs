@@ -875,6 +875,17 @@ fn note_sources<T>(src: &str, breaks: &Breaks, stack: &[(T, Vec<Block>, Vec<Inli
     }
 }
 
+/// Where the `nth` formula written like `formula` sits in `source`, its dollar signs included.
+pub fn math_range(source: &str, formula: &str, nth: usize) -> Option<std::ops::Range<usize>> {
+    Parser::new_ext(source, markdown::options())
+        .into_offset_iter()
+        .filter_map(|(event, range)| match event {
+            Event::InlineMath(m) | Event::DisplayMath(m) if m.trim() == formula.trim() => Some(range),
+            _ => None,
+        })
+        .nth(nth)
+}
+
 /// Finds where a place in drawn text sits in its source: the drawn text leaves out marks, the source has them.
 pub fn source_offset(source: &str, drawn: &str, at: usize) -> usize {
     let cleaned = super::selectable::without_room(drawn.get(..at).unwrap_or(drawn));
@@ -2491,7 +2502,11 @@ fn render_blocks(blocks: &[Block], cx: &Ctx) -> Vec<AnyElement> {
             },
             Block::Rule => div().h(px(1.)).my(px(space::XS)).bg(t.separator).into_any_element(),
             Block::Nothing => div().hidden().into_any_element(),
-            Block::Math(source) => super::embeds::math(source, cx.order.get(), t),
+            Block::Math(source) => {
+                let order = cx.order.get();
+                cx.order.set(order + 1);
+                super::embeds::math(source, order, text_click_of(cx), t)
+            }
             Block::Properties(props) => properties_row(props, cx),
             Block::Callout(head, title, inner) => {
                 let order = cx.order.get();
@@ -3227,7 +3242,16 @@ pub fn render_footnotes(note: &ParsedNote, list: Option<(ListState, Rc<dyn Fn(us
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_extent, column_widths, measured_rows, space, CellText};
+    #[test]
+    fn math_range_finds_the_written_formula_with_its_dollars() {
+        let src = "Wert $x$ und $y$ und $x$\n\n$$\na^2\n$$\n";
+        assert_eq!(src.get(math_range(src, "x", 1).unwrap()), Some("$x$"));
+        assert_eq!(math_range(src, "x", 1).unwrap().start, src.rfind("$x$").unwrap());
+        assert_eq!(src.get(math_range(src, "a^2", 0).unwrap()), Some("$$\na^2\n$$"));
+        assert_eq!(math_range(src, "z", 0), None);
+    }
+
+    use super::{cell_extent, column_widths, math_range, measured_rows, space, CellText};
 
     fn cell(text: &str) -> CellText {
         CellText { runs: vec![(text.to_string(), false, false)], ..Default::default() }

@@ -25,6 +25,7 @@ pub struct SelectableStyled {
     hovers: Vec<(Range<usize>, String)>,
     hover_base: Option<std::path::PathBuf>,
     floor: Option<Arc<AtomicU64>>,
+    stretch: bool,
 }
 
 /// Something drawn inside a sentence, at a byte position of the text.
@@ -53,20 +54,114 @@ pub type TextClick = Rc<dyn Fn(&str, usize, &mut Window, &mut App)>;
 /// A letter nothing wraps inside of, drawn invisibly to keep room in the line.
 const ROOM: char = 'ı';
 
-/// Removes the room kept for pictures from copied text.
-pub fn without_room(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == ROOM && chars.peek() == Some(&ROOM) {
-            while chars.peek() == Some(&ROOM) {
-                chars.next();
-            }
-        } else {
-            out.push(c);
+const MARK_OPEN: char = '\u{2062}';
+const MARK_CLOSE: char = '\u{2063}';
+const MARK_DIGITS: [char; 4] = ['\u{200C}', '\u{200D}', '\u{2060}', '\u{FEFF}'];
+
+thread_local! {
+    static FORMULAS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An invisible tag after a formula's room that names the formula, so copied text can bring it back.
+fn formula_mark(formula: &str) -> String {
+    let mut id = FORMULAS.with(|f| {
+        let mut f = f.borrow_mut();
+        f.iter().position(|known| known == formula).unwrap_or_else(|| {
+            f.push(formula.to_string());
+            f.len() - 1
+        })
+    });
+    let mut digits = Vec::new();
+    loop {
+        digits.push(MARK_DIGITS[id % 4]);
+        id /= 4;
+        if id == 0 {
+            break;
         }
     }
+    let mut mark = String::from(MARK_OPEN);
+    mark.extend(digits.into_iter().rev());
+    mark.push(MARK_CLOSE);
+    mark
+}
+
+fn mark_formula(mark: &[char]) -> Option<String> {
+    let id = mark.iter().try_fold(0usize, |id, c| MARK_DIGITS.iter().position(|d| d == c).map(|d| id * 4 + d))?;
+    FORMULAS.with(|f| f.borrow().get(id).cloned())
+}
+
+fn resolve(text: &str, with_formulas: bool) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == MARK_OPEN
+            && let Some(len) = chars[i + 1..].iter().position(|c| *c == MARK_CLOSE)
+        {
+            if with_formulas && let Some(formula) = mark_formula(&chars[i + 1..i + 1 + len]) {
+                out.push('$');
+                out.push_str(&formula);
+                out.push('$');
+            }
+            i += len + 2;
+            continue;
+        }
+        if c == ROOM && chars.get(i + 1) == Some(&ROOM) {
+            while chars.get(i) == Some(&ROOM) {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
     out
+}
+
+/// The formula a click at byte `at` of drawn text landed on, and how many times the same formula came before it in that text. Display formulas draw their copy text, which starts with `$$`.
+pub fn formula_at(drawn: &str, at: usize) -> Option<(String, usize)> {
+    if let Some(inner) = drawn.strip_prefix("$$\n").and_then(|d| d.strip_suffix("\n$$")) {
+        return Some((inner.to_string(), 0));
+    }
+    let chars: Vec<(usize, char)> = drawn.char_indices().collect();
+    let mut seen: Vec<String> = Vec::new();
+    let mut i = 0;
+    let mut run_start = None;
+    while i < chars.len() {
+        let (byte, c) = chars[i];
+        if c == ROOM {
+            run_start.get_or_insert(byte);
+        } else if c == MARK_OPEN
+            && let Some(len) = chars[i + 1..].iter().position(|(_, c)| *c == MARK_CLOSE)
+        {
+            let mark: Vec<char> = chars[i + 1..i + 1 + len].iter().map(|(_, c)| *c).collect();
+            let formula = mark_formula(&mark);
+            if let (Some(formula), Some(start)) = (formula, run_start.take()) {
+                if (start..=byte).contains(&at) {
+                    let nth = seen.iter().filter(|f| **f == formula).count();
+                    return Some((formula, nth));
+                }
+                seen.push(formula);
+            }
+            i += len + 2;
+            continue;
+        } else {
+            run_start = None;
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Removes the room kept for pictures and formulas from drawn text.
+pub fn without_room(text: &str) -> String {
+    resolve(text, false)
+}
+
+/// Copied text: the room kept for a picture is dropped and a formula comes back as its source between dollar signs.
+pub fn copy_text(text: &str) -> String {
+    resolve(text, true)
 }
 
 /// What clicking a link does.
@@ -75,7 +170,7 @@ pub type LinkAction = Rc<dyn Fn(&mut App)>;
 /// Wraps `text` and its highlights; `order` is its place in reading order.
 pub fn selectable(id: impl Into<ElementId>, text: String, highlights: Vec<(Range<usize>, HighlightStyle)>, order: u64, color: Hsla) -> SelectableStyled {
     let text = SharedString::from(text);
-    SelectableStyled { id: id.into(), styled: StyledText::new(text.clone()).with_highlights(highlights.clone()), highlights, slots: Vec::new(), placed: Vec::new(), pills: Vec::new(), pill_color: transparent_black(), on_click: None, text, order, color, links: Vec::new(), hovers: Vec::new(), hover_base: None, floor: None }
+    SelectableStyled { id: id.into(), styled: StyledText::new(text.clone()).with_highlights(highlights.clone()), highlights, slots: Vec::new(), placed: Vec::new(), pills: Vec::new(), pill_color: transparent_black(), on_click: None, text, order, color, links: Vec::new(), hovers: Vec::new(), hover_base: None, floor: None, stretch: false }
 }
 
 impl SelectableStyled {
@@ -89,6 +184,12 @@ impl SelectableStyled {
     pub fn pills(mut self, pills: Vec<Range<usize>>, color: Hsla) -> Self {
         self.pills = pills;
         self.pill_color = color;
+        self
+    }
+
+    /// Takes the whole room of the box it stands in and shows a selection as one tint over it, for text that is not drawn, like the source behind a formula.
+    pub fn stretch(mut self) -> Self {
+        self.stretch = true;
         self
     }
 
@@ -130,24 +231,28 @@ impl SelectableStyled {
         let mut slots = std::mem::take(&mut self.slots);
         slots.sort_by_key(|slot| slot.at);
         for slot in slots {
-            let (element, size) = match slot.kind {
+            let (element, size, formula) = match slot.kind {
                 InlineKind::Math(formula, scale) => match super::embeds::inline_math(&formula, scale, cx) {
-                    Some((image, w, h)) => (Some(img(image).w(px(w)).h(px(h)).into_any_element()), size(px(w), px(h))),
-                    None => (None, size(px(formula.len() as f32 * 7.), line)),
+                    Some((image, w, h)) => (Some(img(image).w(px(w)).h(px(h)).into_any_element()), size(px(w), px(h)), Some(formula)),
+                    None => (None, size(px(formula.len() as f32 * 7.), line), Some(formula)),
                 },
-                InlineKind::Sized(element, w, h) => (Some(element), size(px(w), px(h))),
+                InlineKind::Sized(element, w, h) => (Some(element), size(px(w), px(h)), None),
             };
             text.push_str(&source[copied..slot.at]);
             copied = slot.at;
             let count = ((size.width / letter).ceil() as usize).max(2);
             let start = text.len();
             text.extend(std::iter::repeat_n(ROOM, count));
+            let room_end = text.len();
+            if let Some(formula) = formula {
+                text.push_str(&formula_mark(&formula));
+            }
             shifted += text.len() - start;
             moves.push((slot.at, shifted));
             if element.is_some() {
                 known = known.max(size.height);
             }
-            rooms.push((start..text.len(), element, size));
+            rooms.push((start..room_end, element, size));
             tallest = tallest.max(size.height);
         }
         text.push_str(&source[copied..]);
@@ -240,6 +345,14 @@ impl Element for SelectableStyled {
         });
         let refinement = line_height.map(|h| TextStyleRefinement { line_height: Some(h.into()), ..Default::default() });
         let (layout, ()) = window.with_text_style(refinement, |window| self.styled.request_layout(global_id, inspector_id, window, cx));
+        let layout = if self.stretch {
+            let mut style = Style::default();
+            style.size.width = relative(1.).into();
+            style.size.height = relative(1.).into();
+            window.request_layout(style, [layout], cx)
+        } else {
+            layout
+        };
         (layout, handle)
     }
 
@@ -279,10 +392,18 @@ impl Element for SelectableStyled {
     fn paint(&mut self, global_id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, handle: &mut TextSelectionHandle, hitbox: &mut Hitbox, window: &mut Window, cx: &mut App) {
         let layout = self.styled.layout().clone();
         let projection = handle.update_runs(&[TextSelectionRun::new(self.text.clone(), layout.clone(), bounds).with_document_order(self.order)], cx);
-        for range in projection.ranges().iter().flatten().cloned() {
-            if let (Some(start), Some(end)) = (layout.position_for_index(range.start), layout.position_for_index(range.end)) {
-                for quad in selection_quads(start, end, layout.bounds(), layout.line_height()) {
-                    window.paint_quad(fill(quad, self.color));
+        if self.stretch {
+            let copy = self.text.to_string();
+            handle.copy_with(move |_| copy.clone(), cx);
+            if handle.has_local_selection(cx) || projection.ranges().iter().flatten().any(|r| !r.is_empty()) {
+                window.paint_quad(fill(bounds, self.color).corner_radii(px(super::theme::radius::SMALL)));
+            }
+        } else {
+            for range in projection.ranges().iter().flatten().cloned() {
+                if let (Some(start), Some(end)) = (layout.position_for_index(range.start), layout.position_for_index(range.end)) {
+                    for quad in selection_quads(start, end, layout.bounds(), layout.line_height()) {
+                        window.paint_quad(fill(quad, self.color));
+                    }
                 }
             }
         }
@@ -358,7 +479,13 @@ impl Element for SelectableStyled {
         let (links, hitbox, layout) = (std::mem::take(&mut self.links), hitbox.clone(), layout.clone());
         let clicked_text = self.text.clone();
         let on_click = self.on_click.take();
+        let (whole, picked) = (self.stretch && on_click.is_none(), handle.clone());
         window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+            if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(window) && whole && TextSelection::selected_text(window, cx).is_empty() {
+                picked.set_local_selection(true, cx);
+                window.refresh();
+                return;
+            }
             if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(window) && TextSelection::selected_text(window, cx).is_empty() {
                 let action = layout.index_for_position(e.position).ok().and_then(|i| links.iter().find(|(r, _)| r.contains(&i)).map(|(_, a)| a.clone()));
                 if action.is_none()
@@ -366,9 +493,11 @@ impl Element for SelectableStyled {
                 {
                     let at = layout.index_for_position(e.position).unwrap_or_else(|i| i);
                     on_click(&clicked_text, at, window, cx);
+                    TextSelection::end(window, cx);
                     cx.stop_propagation();
                 }
                 if let Some(action) = action {
+                    TextSelection::end(window, cx);
                     cx.stop_propagation();
                     crate::core::library::LINK_IN_NEW_TAB.store(e.modifiers.platform || e.modifiers.control, std::sync::atomic::Ordering::Relaxed);
                     action(cx);
@@ -377,5 +506,49 @@ impl Element for SelectableStyled {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ROOM, copy_text, formula_at, formula_mark, without_room};
+
+    fn drawn(parts: &[(&str, Option<&str>)]) -> String {
+        let mut text = String::new();
+        for (plain, formula) in parts {
+            text.push_str(plain);
+            if let Some(formula) = formula {
+                text.extend(std::iter::repeat_n(ROOM, 5));
+                text.push_str(&formula_mark(formula));
+            }
+        }
+        text
+    }
+
+    #[test]
+    fn copied_text_brings_formulas_back_and_drops_room() {
+        let text = drawn(&[("Es gilt ", Some("a^2+b^2")), (" und ", Some("x")), (" fertig", None)]);
+        assert_eq!(copy_text(&text), "Es gilt $a^2+b^2$ und $x$ fertig");
+        assert_eq!(without_room(&text), "Es gilt  und  fertig");
+    }
+
+    #[test]
+    fn a_single_dotless_i_stays() {
+        assert_eq!(copy_text("Kırmızı"), "Kırmızı");
+    }
+
+    #[test]
+    fn a_click_finds_its_formula_and_which_one_of_equals() {
+        let text = drawn(&[("A ", Some("x")), (" B ", Some("x")), (" C", None)]);
+        let first = text.find(ROOM).unwrap();
+        assert_eq!(formula_at(&text, first + ROOM.len_utf8()), Some(("x".to_string(), 0)));
+        let second = text.rfind(ROOM).unwrap();
+        assert_eq!(formula_at(&text, second), Some(("x".to_string(), 1)));
+        assert_eq!(formula_at(&text, 0), None);
+    }
+
+    #[test]
+    fn a_display_formula_names_itself() {
+        assert_eq!(formula_at("$$\nE=mc^2\n$$", 3), Some(("E=mc^2".to_string(), 0)));
     }
 }

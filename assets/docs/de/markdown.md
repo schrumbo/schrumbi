@@ -146,6 +146,8 @@ $$
 $\ce{2H2 + O2 -> 2H2O}$
 ````
 
+Ein Klick auf eine Formel markiert sie ganz, beim Kopieren von Text kommen Formeln als `$…$` mit.
+
 ## Diagramme
 
 ````example Ablauf

@@ -146,6 +146,8 @@ $$
 $\ce{2H2 + O2 -> 2H2O}$
 ````
 
+A click on a formula selects all of it; copying text brings formulas along as `$…$`.
+
 ## Diagrams
 
 ````example Flow

@@ -72,11 +72,29 @@ pub fn pick(cwd: &Path, forced: Option<u32>) -> Option<Instance> {
     pick_from(all(), cwd, forced)
 }
 
+/// The path with links resolved as far as it exists, so a folder not made yet still lines up with one that is.
+fn canonical(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(done) = dunce::canonicalize(at) {
+            return rest.iter().rev().fold(done, |p, name| p.join(name));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                at = parent;
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 fn pick_from(all: Vec<Instance>, cwd: &Path, forced: Option<u32>) -> Option<Instance> {
     if let Some(pid) = forced {
         return all.into_iter().find(|i| i.pid == pid);
     }
-    let cwd = dunce::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    let cwd = canonical(cwd);
     let holds = |i: &Instance| i.root.as_ref().is_some_and(|r| cwd.starts_with(dunce::canonicalize(r).unwrap_or_else(|_| r.clone())));
     if let Some(found) = all.iter().find(|i| holds(i)) {
         return Some(found.clone());

@@ -2922,6 +2922,13 @@ impl NoteView {
                         click_me.update(cx, |n, cx| n.open_cell(item, row, column, Some(caret), window, cx));
                     }
                     None => {
+                        if let Some(range) = super::selectable::formula_at(drawn, at).and_then(|(formula, nth)| markdown_view::math_range(&text, &formula, nth)) {
+                            click_me.update(cx, |n, cx| {
+                                n.open_line(segment.line, Some(range.start), window, cx);
+                                n.block.update(cx, |b, cx| b.set_selected_range(range, cx));
+                            });
+                            return;
+                        }
                         let caret = markdown_view::source_offset(&text, drawn, at);
                         let (in_block, line) = match segment.kind {
                             SegmentKind::Whole { .. } => (caret, segment.line),

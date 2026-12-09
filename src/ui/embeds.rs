@@ -74,6 +74,7 @@ struct Formula {
     source: String,
     id: u64,
     scale: f32,
+    click: Option<super::selectable::TextClick>,
 }
 
 impl RenderOnce for Formula {
@@ -87,7 +88,10 @@ impl RenderOnce for Formula {
             Painted::Busy => div().h(px(32.)).child(loading(iconsize::S, t.tertiary)).into_any_element(),
             Painted::Failed(e) => source_with_error(&self.source, &e, &t).into_any_element(),
         };
-        div().id(("md-math", self.id)).w_full().overflow_x_scroll().flex().justify_center().py(px(space::XS)).child(body)
+        let copy = format!("$$\n{}\n$$", self.source.trim());
+        let hidden = HighlightStyle { fade_out: Some(1.), ..Default::default() };
+        let source = super::selectable::selectable(("md-math-text", self.id), copy.clone(), vec![(0..copy.len(), hidden)], self.id, t.accent.opacity(0.3)).stretch().on_text_click(self.click);
+        div().id(("md-math", self.id)).w_full().overflow_x_scroll().flex().justify_center().py(px(space::XS)).child(div().relative().child(body).child(div().absolute().top_0().left_0().size_full().child(source)))
     }
 }
 
@@ -112,8 +116,8 @@ pub fn inline_math_pending(source: &str, cx: &App) -> bool {
     PICTURES.with(|c| !matches!(c.borrow().get(&slot), Some(Painted::Done(..) | Painted::Failed(_))))
 }
 
-pub fn math(source: &str, id: u64, _: &Theme) -> AnyElement {
-    Formula { source: source.to_string(), id, scale: super::theme::note_scale() }.into_any_element()
+pub fn math(source: &str, id: u64, click: Option<super::selectable::TextClick>, _: &Theme) -> AnyElement {
+    Formula { source: source.to_string(), id, scale: super::theme::note_scale(), click }.into_any_element()
 }
 
 #[derive(IntoElement)]

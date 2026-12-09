@@ -1,4 +1,6 @@
 use gpui_kit::component::WindowExt;
+use gpui_kit::component::Sizable;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -741,10 +743,21 @@ impl Render for Pages {
                 }
                 page.into_any_element()
             }
-            Route::Notes => unavailable("book-open", tr("Keine Notiz offen"), match crate::core::shortcuts::ShortcutAction::NewFile.active_shortcut() {
-                    Some(s) => trf("Wähle links eine Notiz oder lege mit %@ eine neue an.", &[&s.display()]),
-                    None => tr("Wähle links eine Notiz oder lege eine neue an."),
-                }, &t).into_any_element(),
+            Route::Notes => {
+                let hidden = crate::core::prefs::get().notes_explorer_hidden;
+                let empty = unavailable("book-open", tr("Keine Notiz offen"), match (hidden, crate::core::shortcuts::ShortcutAction::NewFile.active_shortcut()) {
+                    (true, Some(s)) => trf("Blende die Dateien ein oder lege mit %@ eine neue Notiz an.", &[&s.display()]),
+                    (true, None) => tr("Blende die Dateien ein oder lege eine neue Notiz an."),
+                    (false, Some(s)) => trf("Wähle links eine Notiz oder lege mit %@ eine neue an.", &[&s.display()]),
+                    (false, None) => tr("Wähle links eine Notiz oder lege eine neue an."),
+                }, &t);
+                if hidden {
+                    let bar = div().h(px(control::SUBBAR)).flex_none().flex().items_center().pl(px(space::S)).border_b_1().border_color(t.separator).child(Button::new("explorer-show").ghost().small().icon(menu_icon("panel-left")).tooltip(tr("Dateien einblenden")).on_click(|_, _, cx| super::notes_page::set_hidden(false, cx)));
+                    div().size_full().flex().flex_col().child(bar).child(div().flex_1().min_h_0().child(empty)).into_any_element()
+                } else {
+                    empty.into_any_element()
+                }
+            }
             Route::Today => div().into_any_element(),
         };
         fields.prune();
