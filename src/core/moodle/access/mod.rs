@@ -13,6 +13,7 @@ pub mod bridge;
 pub mod external;
 #[cfg(unix)]
 pub mod openconnect;
+pub mod openvpn;
 pub mod relay;
 pub mod socks;
 pub mod stack;
@@ -154,6 +155,44 @@ impl Gateway {
     }
 }
 
+/// A university's OpenVPN file with the name and password for it. Neither the password nor the keys in the file show up in a debug print.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenVpn {
+    /// Name of the file it came from, only to show it again.
+    pub name: String,
+    /// The file as the university wrote it, so it stays readable.
+    pub config: String,
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub password: String,
+}
+
+impl std::fmt::Debug for OpenVpn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenVpn").field("name", &self.name).field("user", &self.user).field("password", &if self.password.is_empty() { "" } else { "•••" }).finish_non_exhaustive()
+    }
+}
+
+impl OpenVpn {
+    /// The host name or address of the first server in the file.
+    pub fn host(&self) -> String {
+        openvpn::remote_hosts(&self.config).into_iter().next().unwrap_or_default()
+    }
+
+    /// Whether the file asks for a name and password.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn needs_login(&self) -> bool {
+        openvpn::needs_login(&self.config)
+    }
+
+    pub(crate) fn secrets(&self) -> Vec<String> {
+        let mut out = openvpn::secret_lines(&self.config);
+        out.push(self.password.clone());
+        out
+    }
+}
+
 /// How Moodle is reached when it is not reached directly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -170,6 +209,9 @@ pub enum Access {
     OpenConnect {
         gateway: Gateway,
     },
+    OpenVpn {
+        vpn: OpenVpn,
+    },
 }
 
 impl Access {
@@ -182,6 +224,8 @@ impl Access {
             }
             Access::Proxy { proxy } => trf("%@-Proxy %@", &[&proxy.kind.label(), &proxy.address()]),
             Access::OpenConnect { gateway } => trf("%@ über %@", &[&gateway.protocol.label(), &gateway.host()]),
+            Access::OpenVpn { vpn } if vpn.name.is_empty() => trf("OpenVPN über %@", &[&vpn.host()]),
+            Access::OpenVpn { vpn } => trf("OpenVPN über %@ (%@)", &[&vpn.host(), &vpn.name]),
         }
     }
 
@@ -190,6 +234,15 @@ impl Access {
             Access::WireGuard { config, .. } => [Some(config.private_key.clone()), config.preshared_key.clone()].into_iter().flatten().collect(),
             Access::Proxy { proxy } => vec![proxy.password.clone()],
             Access::OpenConnect { gateway } => vec![gateway.password.clone()],
+            Access::OpenVpn { vpn } => vpn.secrets(),
+        }
+    }
+
+    fn program(&self) -> &'static str {
+        match self {
+            Access::OpenConnect { .. } => "OpenConnect",
+            Access::OpenVpn { .. } => "OpenVPN",
+            Access::WireGuard { .. } | Access::Proxy { .. } => "",
         }
     }
 
@@ -199,6 +252,7 @@ impl Access {
             Access::WireGuard { config, .. } => config.endpoint.rsplit_once(':').map_or(config.endpoint.as_str(), |(h, _)| h).trim_start_matches('[').trim_end_matches(']').to_string(),
             Access::Proxy { proxy } => proxy.host.clone(),
             Access::OpenConnect { gateway } => gateway.host(),
+            Access::OpenVpn { vpn } => vpn.host(),
         }
     }
 }
@@ -209,9 +263,22 @@ pub fn windows_answer(gateway: &Gateway) -> String {
     trf("Das ist ein Zugang für %@. Unter Windows geht er nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.", &[&gateway.protocol.label()])
 }
 
+/// The answer for an OpenVPN file on a computer where Schrumbi cannot start OpenVPN for Moodle alone.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn openvpn_windows_answer() -> String {
+    tr("Das ist eine OpenVPN-Datei. Unter Windows geht OpenVPN nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.")
+}
+
+/// The answer when the OpenVPN on this computer is older than Schrumbi can use.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn openvpn_too_old_answer() -> String {
+    tr("Dein OpenVPN ist dafür zu alt. Schrumbi braucht Version 2.7 oder neuer.")
+}
+
 /// VPN kinds that Schrumbi recognises but cannot use for Moodle alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
+    #[cfg_attr(unix, allow(dead_code))]
     OpenVpn,
     #[cfg_attr(not(test), allow(dead_code))]
     AnyConnect,
@@ -223,7 +290,7 @@ impl Unsupported {
     /// The honest sentence for the card.
     pub fn message(self) -> String {
         match self {
-            Unsupported::OpenVpn => tr("Das ist eine OpenVPN-Datei. OpenVPN geht nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst."),
+            Unsupported::OpenVpn => openvpn_windows_answer(),
             Unsupported::AnyConnect => tr("Das ist ein Cisco-AnyConnect-Zugang. Der geht nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst."),
             Unsupported::Ipsec => tr("Das ist ein IPsec-Zugang. Der geht nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst."),
             Unsupported::WireGuardTcp => tr("Diese WireGuard-Datei läuft über TCP und braucht ein Zusatzprogramm. Lade bei deiner Uni bitte die Datei ohne TCP."),
@@ -385,7 +452,7 @@ fn proxy_from(text: &str) -> Option<Result<Proxy, String>> {
     Some(Ok(Proxy { kind, host, port, user, password }))
 }
 
-/// Works out what the user handed over: a WireGuard file, a proxy address, a gateway address or AnyConnect profile, or a VPN kind that cannot work for Moodle alone.
+/// Works out what the user handed over: a WireGuard file, an OpenVPN file, a proxy address, a gateway address or AnyConnect profile, or a VPN kind that cannot work for Moodle alone.
 pub fn detect(text: &str, file_name: Option<&str>) -> Detected {
     let text = text.trim_start_matches('\u{feff}');
     let lower = text.to_ascii_lowercase();
@@ -402,6 +469,9 @@ pub fn detect(text: &str, file_name: Option<&str>) -> Detected {
     let lines: Vec<&str> = lower.lines().map(str::trim).collect();
     let openvpn = ext == "ovpn" || lines.iter().any(|l| l.starts_with("remote ") || *l == "client" || l.starts_with("dev tun") || l.starts_with("auth-user-pass") || *l == "<ca>");
     if openvpn {
+        #[cfg(unix)]
+        return openvpn::detect(text, file_name);
+        #[cfg(not(unix))]
         return Detected::Unsupported(Unsupported::OpenVpn);
     }
     if lower.contains("<anyconnectprofile") || (ext == "xml" && lower.contains("anyconnect")) || lower.contains("<hostentry>") {
@@ -479,6 +549,10 @@ pub fn save(access: &Access) -> std::io::Result<()> {
     if let Access::OpenConnect { gateway } = access {
         openconnect::saved(gateway);
     }
+    #[cfg(unix)]
+    if let Access::OpenVpn { vpn } = access {
+        openvpn::saved(vpn);
+    }
     apply(Some(access));
     Ok(())
 }
@@ -509,6 +583,8 @@ fn apply(access: Option<&Access>) {
             Some(Access::WireGuard { config, .. }) => relay.set(Some(config.clone())),
             #[cfg(unix)]
             Some(Access::OpenConnect { gateway }) => relay.set_tunnel(Some(relay::Tunnel::Start(openconnect::start(gateway.clone())))),
+            #[cfg(unix)]
+            Some(Access::OpenVpn { vpn }) => relay.set_tunnel(Some(relay::Tunnel::Start(openvpn::start(vpn.clone())))),
             _ => relay.set(None),
         }
     }
@@ -536,6 +612,7 @@ pub struct Route {
     pub proxy: ureq::Proxy,
     outer: String,
     health: Option<stack::Shared>,
+    program: &'static str,
 }
 
 impl std::fmt::Debug for Route {
@@ -554,7 +631,7 @@ impl Route {
 /// The way for `access`, starting the local door for WireGuard; `None` when no local port could be had.
 pub fn route_for(access: &Access, relay: Option<&relay::Relay>) -> Option<Route> {
     match access {
-        Access::Proxy { proxy } => Some(Route { proxy: ureq::Proxy::new(&proxy.url()).ok()?, outer: access.outer_host(), health: None }),
+        Access::Proxy { proxy } => Some(Route { proxy: ureq::Proxy::new(&proxy.url()).ok()?, outer: access.outer_host(), health: None, program: "" }),
         Access::WireGuard { config, .. } => {
             let relay = relay?;
             relay.set(Some(config.clone()));
@@ -566,8 +643,14 @@ pub fn route_for(access: &Access, relay: Option<&relay::Relay>) -> Option<Route>
             relay.set_tunnel(Some(relay::Tunnel::Start(openconnect::start(gateway.clone()))));
             relay_route(access, relay)
         }
+        #[cfg(unix)]
+        Access::OpenVpn { vpn } => {
+            let relay = relay?;
+            relay.set_tunnel(Some(relay::Tunnel::Start(openvpn::start(vpn.clone()))));
+            relay_route(access, relay)
+        }
         #[cfg(not(unix))]
-        Access::OpenConnect { .. } => None,
+        Access::OpenConnect { .. } | Access::OpenVpn { .. } => None,
     }
 }
 
@@ -576,13 +659,13 @@ fn relay_route(access: &Access, relay: &relay::Relay) -> Option<Route> {
     if !seen.iter().any(|p| p == relay.password()) {
         seen.push(relay.password().to_string());
     }
-    Some(Route { proxy: ureq::Proxy::new(&relay.proxy_url()).ok()?, outer: access.outer_host(), health: Some(relay.health.clone()) })
+    Some(Route { proxy: ureq::Proxy::new(&relay.proxy_url()).ok()?, outer: access.outer_host(), health: Some(relay.health.clone()), program: access.program() })
 }
 
 /// The way Moodle requests take right now; `None` means directly.
 pub fn route() -> Option<Route> {
     let access = load()?;
-    route_for(&access, if matches!(access, Access::WireGuard { .. } | Access::OpenConnect { .. }) { relay::Relay::get() } else { None })
+    route_for(&access, if matches!(access, Access::WireGuard { .. } | Access::OpenConnect { .. } | Access::OpenVpn { .. }) { relay::Relay::get() } else { None })
 }
 
 /// The plain sentence for a request that did not get through the access.
@@ -601,7 +684,7 @@ pub fn trouble(route: &Route) -> String {
         Some(stack::Problem::NoHandshake) => tr("Das Uni-Netz ist nicht erreichbar. Prüfe die Datei, vielleicht ist sie abgelaufen."),
         Some(stack::Problem::NoAnswer) => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
         Some(stack::Problem::LinkGone) => tr("Die Verbindung zum Uni-Netz ist abgebrochen. Schrumbi verbindet beim nächsten Mal neu."),
-        Some(stack::Problem::ProgramMissing) => tr("Für diesen Zugang braucht Schrumbi das Hilfsprogramm OpenConnect."),
+        Some(stack::Problem::ProgramMissing) => trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&route.program]),
         Some(stack::Problem::NeedsYou) => tr("Für Moodle fragt deine Uni wieder nach einem Code."),
         Some(stack::Problem::NeedsTrust) => tr("Schrumbi kann nicht prüfen, ob das wirklich der Zugang deiner Uni ist."),
         Some(stack::Problem::WrongPassword) => tr("Benutzername oder Passwort stimmen nicht. Schrumbi versucht es nicht von selbst noch einmal."),
@@ -624,9 +707,13 @@ fn try_access(access: &Access, address: &str, relay: Option<&relay::Relay>) -> R
     if let Access::OpenConnect { gateway } = access {
         return Err(windows_answer(gateway));
     }
+    #[cfg(not(unix))]
+    if matches!(access, Access::OpenVpn { .. }) {
+        return Err(openvpn_windows_answer());
+    }
     let relay = relay.or_else(|| match access {
-        Access::WireGuard { .. } | Access::OpenConnect { .. } if load().as_ref() == Some(access) => relay::Relay::get(),
-        Access::WireGuard { .. } | Access::OpenConnect { .. } => relay::Relay::trial(),
+        Access::WireGuard { .. } | Access::OpenConnect { .. } | Access::OpenVpn { .. } if load().as_ref() == Some(access) => relay::Relay::get(),
+        Access::WireGuard { .. } | Access::OpenConnect { .. } | Access::OpenVpn { .. } => relay::Relay::trial(),
         Access::Proxy { .. } => None,
     });
     let route = route_for(access, relay).ok_or_else(|| tr("Schrumbi konnte keinen Zugang öffnen."))?;

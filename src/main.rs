@@ -38,6 +38,10 @@ fn main() {
     if std::env::var_os("SCHRUMBI_FAKE_VPN").is_some_and(|v| v == "openconnect") && std::env::var_os("SCHRUMBI_MOODLE_MOCK").is_some() {
         std::process::exit(core::moodle::mock::fake_openconnect(std::env::args().skip(1).collect()));
     }
+    #[cfg(unix)]
+    if std::env::var_os("SCHRUMBI_FAKE_VPN").is_some_and(|v| v == "openvpn") && std::env::var_os("SCHRUMBI_MOODLE_MOCK").is_some() {
+        std::process::exit(core::moodle::mock::fake_openvpn(std::env::args().skip(1).collect()));
+    }
     core::ai::detect::widen_path();
     if let Some(code) = core::office::sheet::legacy_reader() {
         std::process::exit(code);

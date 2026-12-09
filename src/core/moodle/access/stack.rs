@@ -42,7 +42,7 @@ pub enum Problem {
     NoServer,
     /// The program that carried the tunnel has ended.
     LinkGone,
-    /// OpenConnect is not installed or too old.
+    /// The helper program, OpenConnect or OpenVPN, is not installed or too old.
     ProgramMissing,
     /// The university asks for a code or a choice that only the person can give.
     NeedsYou,

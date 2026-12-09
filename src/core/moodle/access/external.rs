@@ -1,4 +1,4 @@
-//! The OpenConnect program on this computer: where it is, whether it is recent enough and how to get it.
+//! The OpenConnect and OpenVPN programs on this computer: where they are, whether they are recent enough and how to get them.
 #![cfg_attr(not(unix), allow(dead_code))]
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,14 @@ pub const OPENCONNECT_GUIDE_MAC: &str = "https://formulae.brew.sh/formula/openco
 #[cfg_attr(not(test), allow(dead_code))]
 pub const OPENCONNECT_GUIDE_LINUX: &str = "https://www.infradead.org/openconnect/packages.html";
 
-/// What was found of OpenConnect.
+/// Page that tells how to install OpenVPN on a Mac.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const OPENVPN_GUIDE_MAC: &str = "https://formulae.brew.sh/formula/openvpn";
+/// Page that tells how to install OpenVPN on Linux.
+#[cfg_attr(not(test), allow(dead_code))]
+pub const OPENVPN_GUIDE_LINUX: &str = "https://openvpn.net/community-downloads/";
+
+/// What was found of OpenConnect or OpenVPN.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Found {
     Ready { path: PathBuf, version: (u32, u32), protocols: Vec<String> },
@@ -19,7 +26,10 @@ pub enum Found {
     Missing { brew: Option<PathBuf> },
 }
 
-const MINIMUM: (u32, u32) = (9, 0);
+#[cfg(unix)]
+const MINIMUM_OPENCONNECT: (u32, u32) = (9, 0);
+#[cfg(unix)]
+const MINIMUM_OPENVPN: (u32, u32) = (2, 7);
 
 #[cfg(unix)]
 mod run {
@@ -32,21 +42,52 @@ mod run {
 
     use regex::Regex;
 
-    use super::{Found, MINIMUM};
+    use super::{Found, MINIMUM_OPENCONNECT, MINIMUM_OPENVPN};
 
     const BEFORE_NIX: [&str; 6] = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin", "/usr/local/sbin", "/opt/local/bin", "/opt/local/sbin"];
+    const BEFORE_NIX_SBIN: [&str; 6] = ["/opt/homebrew/sbin", "/opt/homebrew/bin", "/usr/local/sbin", "/usr/local/bin", "/opt/local/sbin", "/opt/local/bin"];
     const AFTER_NIX: [&str; 3] = ["/run/current-system/sw/bin", "/usr/sbin", "/usr/bin"];
 
-    fn candidates() -> Vec<PathBuf> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Program {
+        OpenConnect,
+        OpenVpn,
+    }
+
+    impl Program {
+        fn name(self) -> &'static str {
+            match self {
+                Program::OpenConnect => "openconnect",
+                Program::OpenVpn => "openvpn",
+            }
+        }
+
+        fn minimum(self) -> (u32, u32) {
+            match self {
+                Program::OpenConnect => MINIMUM_OPENCONNECT,
+                Program::OpenVpn => MINIMUM_OPENVPN,
+            }
+        }
+
+        fn folders(self) -> [&'static str; 6] {
+            match self {
+                Program::OpenConnect => BEFORE_NIX,
+                Program::OpenVpn => BEFORE_NIX_SBIN,
+            }
+        }
+    }
+
+    fn candidates(program: Program) -> Vec<PathBuf> {
+        let name = program.name();
         let mut out = Vec::new();
         if let Some(dir) = crate::core::drive::dir() {
-            out.push(dir.join("bin").join("openconnect"));
+            out.push(dir.join("bin").join(name));
         }
-        out.extend(BEFORE_NIX.iter().map(|f| Path::new(f).join("openconnect")));
-        out.extend(dirs::home_dir().map(|h| h.join(".nix-profile").join("bin").join("openconnect")));
-        out.extend(AFTER_NIX.iter().map(|f| Path::new(f).join("openconnect")));
+        out.extend(program.folders().iter().map(|f| Path::new(f).join(name)));
+        out.extend(dirs::home_dir().map(|h| h.join(".nix-profile").join("bin").join(name)));
+        out.extend(AFTER_NIX.iter().map(|f| Path::new(f).join(name)));
         if let Some(path) = std::env::var_os("PATH") {
-            out.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()).map(|p| p.join("openconnect")));
+            out.extend(std::env::split_paths(&path).filter(|p| p.is_absolute()).map(|p| p.join(name)));
         }
         out
     }
@@ -98,9 +139,13 @@ mod run {
         Ok((status, text))
     }
 
-    fn read_version(text: &str) -> Option<(u32, u32)> {
-        static VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"OpenConnect version v?(\d+)\.(\d+)").expect("version pattern"));
-        let c = VERSION.captures(text)?;
+    fn read_version(program: Program, text: &str) -> Option<(u32, u32)> {
+        static OPENCONNECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"OpenConnect version v?(\d+)\.(\d+)").expect("version pattern"));
+        static OPENVPN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^OpenVPN (\d+)\.(\d+)").expect("version pattern"));
+        let c = match program {
+            Program::OpenConnect => OPENCONNECT.captures(text)?,
+            Program::OpenVpn => OPENVPN.captures(text)?,
+        };
         Some((c.get(1)?.as_str().parse().ok()?, c.get(2)?.as_str().parse().ok()?))
     }
 
@@ -112,32 +157,36 @@ mod run {
     }
 
     /// Asks the program at `path` for its version and protocols.
-    pub fn probe(path: &Path) -> Found {
+    pub fn probe(program: Program, path: &Path) -> Found {
         let missing = || Found::Missing { brew: brew() };
         let mut command = Command::new(path);
         command.arg("--version").env("LC_ALL", "C").env("LANGUAGE", "C");
         let Ok((Some(_), text)) = capture(&mut command, Some(Duration::from_secs(5))) else { return missing() };
-        let Some(version) = read_version(&text) else { return missing() };
-        if version < MINIMUM {
+        let Some(version) = read_version(program, &text) else { return missing() };
+        if version < program.minimum() {
             return Found::TooOld { path: path.to_path_buf(), version };
         }
-        Found::Ready { path: path.to_path_buf(), version, protocols: read_protocols(&text) }
+        let protocols = match program {
+            Program::OpenConnect => read_protocols(&text),
+            Program::OpenVpn => Vec::new(),
+        };
+        Found::Ready { path: path.to_path_buf(), version, protocols }
     }
 
-    pub fn openconnect() -> Found {
-        match candidates().into_iter().find(|p| executable(p)) {
-            Some(path) => probe(&path),
+    pub fn find(program: Program) -> Found {
+        match candidates(program).into_iter().find(|p| executable(p)) {
+            Some(path) => probe(program, &path),
             None => Found::Missing { brew: brew() },
         }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn install(brew: &Path) -> io::Result<()> {
-        if crate::core::drive::fenced("install", "openconnect") {
+    pub fn install(brew: &Path, program: Program) -> io::Result<()> {
+        if crate::core::drive::fenced("install", program.name()) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "installing is fenced"));
         }
         let mut command = Command::new(brew);
-        command.args(["install", "openconnect"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
+        command.args(["install", program.name()]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
         let (status, text) = capture(&mut command, None)?;
         if status.is_some_and(|s| s.success()) {
             return Ok(());
@@ -149,22 +198,48 @@ mod run {
 /// Looks for OpenConnect in the usual places and asks it for its version.
 pub fn openconnect() -> Found {
     #[cfg(unix)]
-    return run::openconnect();
+    return run::find(run::Program::OpenConnect);
     #[cfg(not(unix))]
     Found::Missing { brew: None }
 }
 
-/// Asks the program at `path` for its version and protocols.
+/// Looks for OpenVPN in the usual places and asks it for its version; only 2.7 and newer can hand packets to Schrumbi.
+pub fn openvpn() -> Found {
+    #[cfg(unix)]
+    return run::find(run::Program::OpenVpn);
+    #[cfg(not(unix))]
+    Found::Missing { brew: None }
+}
+
+/// Asks the OpenConnect at `path` for its version and protocols.
 #[cfg(unix)]
 pub(crate) fn probe(path: &Path) -> Found {
-    run::probe(path)
+    run::probe(run::Program::OpenConnect, path)
+}
+
+/// Asks the OpenVPN at `path` for its version.
+#[cfg(unix)]
+pub(crate) fn probe_openvpn(path: &Path) -> Found {
+    run::probe(run::Program::OpenVpn, path)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
 /// Installs OpenConnect with Homebrew and waits for it; the error is the last line `brew` printed.
 pub fn install_openconnect(brew: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    return run::install(brew);
+    return run::install(brew, run::Program::OpenConnect);
+    #[cfg(not(unix))]
+    {
+        let _ = brew;
+        Err(io::Error::new(io::ErrorKind::Unsupported, "no Homebrew here"))
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+/// Installs OpenVPN with Homebrew and waits for it; the error is the last line `brew` printed.
+pub fn install_openvpn(brew: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    return run::install(brew, run::Program::OpenVpn);
     #[cfg(not(unix))]
     {
         let _ = brew;

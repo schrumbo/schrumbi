@@ -413,13 +413,14 @@ fn function(name: &str, params: &HashMap<String, String>, spec: &Spec, base: &st
 
 #[cfg(unix)]
 #[cfg_attr(not(test), allow(unused_imports))]
-pub use fake::{FakeGateway, Launch, fake_gateway, fake_openconnect};
+pub use fake::{FakeGateway, Launch, fake_gateway, fake_openconnect, fake_openvpn};
 
 #[cfg(unix)]
 fn fake_vpn(moodle: SocketAddr, dir: &std::path::Path) -> std::io::Result<()> {
     let launch = Launch { exe: std::env::current_exe()?, args: Vec::new(), libtest: false, scenario: None };
     let gateway = fake_gateway(moodle, launch)?;
     gateway.install(&dir.join("bin"))?;
+    std::fs::write(dir.join("uni-netz.ovpn"), format!("client\ndev tun\nproto udp\nremote {GATEWAY_HOST} 1194\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nTU9DSy1aRVJUSUZJS0FULUZVRVItRElFLVRFU1RT\n-----END CERTIFICATE-----\n</ca>\n"))?;
     std::fs::write(dir.join("uni-anyconnect.xml"), format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<AnyConnectProfile xmlns=\"http://schemas.xmlsoap.org/encoding/\"><ServerList><HostEntry><HostName>Mock-Uni</HostName><HostAddress>{GATEWAY_HOST}</HostAddress></HostEntry></ServerList></AnyConnectProfile>\n"))?;
     std::mem::forget(gateway);
     Ok(())
@@ -427,7 +428,7 @@ fn fake_vpn(moodle: SocketAddr, dir: &std::path::Path) -> std::io::Result<()> {
 
 #[cfg(unix)]
 mod fake {
-    use std::io::{self, BufRead, Write};
+    use std::io::{self, BufRead, Read, Write};
     use std::net::SocketAddr;
     use std::os::fd::FromRawFd;
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -435,10 +436,14 @@ mod fake {
     use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::atomic::{AtomicI32, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+    use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Duration;
 
+    use base64::Engine;
+
     use super::super::access::bridge::{self, Guard};
+    use super::super::access::openvpn::tokens;
     use super::super::access::stack::Stack;
     use super::{GATEWAY_HOST, INTERNAL_IP, network_serve};
 
@@ -447,6 +452,7 @@ mod fake {
     const CODE: &str = "123456";
     const GROUP: &str = "Studierende";
     const PIN: &str = "pin-sha256:FAKEPIN=";
+    const OPENVPN_VERSION_TEXT: &str = "OpenVPN 2.7.1 aarch64-apple-darwin [SSL (OpenSSL)] [LZO] [LZ4]\n";
     const VERSION_TEXT: &str = "OpenConnect version v9.12\nUsing GnuTLS 3.8.0. Features present: PKCS#11, RSA software token, HOTP software token, TOTP software token, Yubikey OATH, System keys, DTLS, ESP\nSupported protocols: anyconnect (default), nc, gp, pulse, f5, fortinet, array\n";
 
     /// How the mock OpenConnect is started: this executable, with which arguments, and whether libtest sits in between.
@@ -464,7 +470,7 @@ mod fake {
     pub struct FakeGateway {
         /// The unix socket the mock program connects its packets to.
         pub tun: PathBuf,
-        /// A folder with an executable `openconnect`.
+        /// A folder with executable `openconnect` and `openvpn`.
         pub bin: PathBuf,
         /// One line per run of the mock program and per signal it got.
         pub log: PathBuf,
@@ -477,15 +483,15 @@ mod fake {
     }
 
     impl FakeGateway {
-        fn script(&self) -> String {
+        fn script(&self, program: &str) -> String {
             let mut out = String::from("#!/bin/sh\n");
-            let mut vars = vec![("SCHRUMBI_FAKE_VPN", "openconnect".to_string()), ("SCHRUMBI_FAKE_TUN", self.tun.to_string_lossy().into_owned()), ("SCHRUMBI_FAKE_LOG", self.log.to_string_lossy().into_owned())];
+            let mut vars = vec![("SCHRUMBI_FAKE_VPN", program.to_string()), ("SCHRUMBI_FAKE_TUN", self.tun.to_string_lossy().into_owned()), ("SCHRUMBI_FAKE_LOG", self.log.to_string_lossy().into_owned())];
             if let Some(s) = &self.launch.scenario {
                 vars.push(("SCHRUMBI_FAKE_SCENARIO", s.clone()));
             }
             if self.launch.libtest {
                 out.push_str("exec 3>&1\n");
-                vars.push(("SCHRUMBI_TEST_ROLE", "openconnect".into()));
+                vars.push(("SCHRUMBI_TEST_ROLE", program.into()));
                 vars.push(("SCHRUMBI_FAKE_STDOUT_FD", "3".into()));
             }
             for (k, v) in vars {
@@ -503,12 +509,17 @@ mod fake {
             out
         }
 
-        /// Writes the wrapper as `openconnect` into `dir`, which is created when needed.
+        /// Writes the wrappers as `openconnect` and `openvpn` into `dir`, which is created when needed; returns the first.
         pub fn install(&self, dir: &Path) -> io::Result<PathBuf> {
             std::fs::create_dir_all(dir)?;
-            let path = dir.join("openconnect");
-            let temp = dir.join(format!(".openconnect-{}", uuid::Uuid::new_v4().simple()));
-            std::fs::write(&temp, self.script())?;
+            self.install_program(dir, "openvpn")?;
+            self.install_program(dir, "openconnect")
+        }
+
+        fn install_program(&self, dir: &Path, program: &str) -> io::Result<PathBuf> {
+            let path = dir.join(program);
+            let temp = dir.join(format!(".{program}-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::write(&temp, self.script(program))?;
             std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))?;
             std::fs::rename(&temp, &path)?;
             Ok(path)
@@ -728,6 +739,264 @@ mod fake {
             }
         }
         let _ = script.wait();
+        0
+    }
+
+    struct Config {
+        dev_node: String,
+        setenv: Vec<(String, String)>,
+        management: String,
+        login: bool,
+        key_line: String,
+    }
+
+    fn parse_config(text: &str) -> Config {
+        let mut config = Config { dev_node: String::new(), setenv: Vec::new(), management: String::new(), login: false, key_line: String::new() };
+        let mut block: Option<String> = None;
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if let Some(tag) = &block {
+                if trimmed.starts_with(&format!("</{tag}>")) {
+                    block = None;
+                } else if tag == "key" && config.key_line.is_empty() && !trimmed.is_empty() {
+                    config.key_line = trimmed.to_string();
+                }
+                continue;
+            }
+            if let Some(tag) = trimmed.strip_prefix('<').and_then(|t| t.strip_suffix('>')) {
+                block = Some(tag.to_string());
+                continue;
+            }
+            let words = tokens(line);
+            match words.first().map(String::as_str) {
+                Some("dev-node") => config.dev_node = words.get(1).cloned().unwrap_or_default(),
+                Some("setenv") => config.setenv.extend(words.get(1).map(|k| (k.clone(), words.get(2).cloned().unwrap_or_default()))),
+                Some("management") => config.management = words.get(1).cloned().unwrap_or_default(),
+                Some("auth-user-pass") => config.login = true,
+                _ => {}
+            }
+        }
+        config
+    }
+
+    enum Poll {
+        Line(Vec<String>),
+        Idle,
+        Over,
+    }
+
+    struct Management {
+        stream: UnixStream,
+        lines: mpsc::Receiver<String>,
+    }
+
+    static SIGNAL_LOGGED: AtomicBool = AtomicBool::new(false);
+
+    fn log_signal(signal: i32) {
+        SIGNAL_LOGGED.store(true, Ordering::SeqCst);
+        let name = match signal {
+            libc::SIGHUP => "SIGHUP",
+            libc::SIGINT => "SIGINT",
+            _ => "SIGTERM",
+        };
+        log_line(format!("signal pid={} {name}", std::process::id()));
+    }
+
+    impl Management {
+        fn say(&mut self, text: &str) {
+            let _ = self.stream.write_all(format!("{text}\n").as_bytes());
+        }
+
+        fn poll(&mut self) -> Poll {
+            let signal = SIGNAL.load(Ordering::SeqCst);
+            if signal != 0 {
+                log_signal(signal);
+                return Poll::Over;
+            }
+            match self.lines.recv_timeout(Duration::from_millis(20)) {
+                Ok(line) => {
+                    let words = tokens(&line);
+                    match words.first().map(String::as_str) {
+                        Some("signal") => {
+                            log_line(format!("signal pid={} {}", std::process::id(), words.get(1).map_or("", String::as_str)));
+                            self.say("SUCCESS: signal SIGTERM thrown");
+                            Poll::Over
+                        }
+                        Some("state") => {
+                            self.say("SUCCESS: real-time state notification set to ON");
+                            Poll::Idle
+                        }
+                        _ => Poll::Line(words),
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => Poll::Idle,
+                Err(RecvTimeoutError::Disconnected) => Poll::Over,
+            }
+        }
+
+        fn credentials(&mut self) -> Option<(String, String)> {
+            let (mut user, mut password) = (None, None);
+            while user.is_none() || password.is_none() {
+                match self.poll() {
+                    Poll::Line(words) => {
+                        let value = words.get(2).cloned().unwrap_or_default();
+                        match words.first().map(String::as_str) {
+                            Some("username") => {
+                                self.say("SUCCESS: 'Auth' username entered, but not yet verified");
+                                user = Some(value);
+                            }
+                            Some("password") => {
+                                self.say("SUCCESS: 'Auth' password entered, but not yet verified");
+                                password = Some(value);
+                            }
+                            _ => {}
+                        }
+                    }
+                    Poll::Idle => {}
+                    Poll::Over => return None,
+                }
+            }
+            user.zip(password)
+        }
+    }
+
+    fn b64(text: &str) -> String {
+        base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
+    }
+
+    fn login_dialogue(management: &mut Management, has: &dyn Fn(&str) -> bool) -> Option<bool> {
+        let sc = has("sc");
+        management.say(&format!(">PASSWORD:Need 'Auth' username/password{}", if sc { " SC:1,Bitte Code eingeben" } else { "" }));
+        let (user, password) = management.credentials()?;
+        let mut accepted = !has("wrongpw") && user == USER_NAME;
+        if sc {
+            accepted &= password == format!("SCRV1:{}:{}", b64(PASSWORD_TEXT), b64(CODE));
+        } else if has("crv1") {
+            accepted &= password == PASSWORD_TEXT;
+            if accepted {
+                management.say(">PASSWORD:Verification Failed: 'Auth' ['CRV1:R,E:state42:c3R1ZGVudA==:Code aus der App']");
+                management.say(">PASSWORD:Need 'Auth' username/password");
+                let (user, password) = management.credentials()?;
+                accepted = user == USER_NAME && password == format!("CRV1::state42::{CODE}");
+            }
+        } else {
+            accepted &= password == PASSWORD_TEXT;
+        }
+        log_line(format!("auth accepted={accepted}"));
+        if !accepted {
+            management.say(">PASSWORD:Verification Failed: 'Auth'");
+            management.say(">FATAL:Auth failed");
+        }
+        Some(accepted)
+    }
+
+    /// Behaves like OpenVPN 2.7 for the command lines Schrumbi uses: the file arrives on standard input, the packets go to the program named by `dev-node`.
+    pub fn fake_openvpn(args: Vec<String>) -> i32 {
+        let scenario: Vec<String> = std::env::var("SCHRUMBI_FAKE_SCENARIO").unwrap_or_default().split(',').map(|s| s.trim().to_string()).collect();
+        let has = |name: &str| scenario.iter().any(|s| s == name);
+        if args.iter().any(|a| a == "--version") {
+            log_line(format!("run phase=0 pid={} argv={}", std::process::id(), args.join(" ")));
+            let mut out = output();
+            let _ = out.write_all(OPENVPN_VERSION_TEXT.as_bytes());
+            let _ = out.flush();
+            return 0;
+        }
+        log_line(format!("run phase=2 pid={} argv={}", std::process::id(), args.join(" ")));
+        let source = args.iter().position(|a| a == "--config").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+        let mut text = String::new();
+        let read = if source == "stdin" { io::stdin().read_to_string(&mut text).is_ok() } else { std::fs::read_to_string(&source).map(|t| text = t).is_ok() };
+        log_line(format!("config stdin={}", source == "stdin"));
+        if !read {
+            return 1;
+        }
+        let config = parse_config(&text);
+        if has("leak") {
+            prompt(&format!("Options error: unrecognized option near {} (password {PASSWORD_TEXT})\n", config.key_line));
+            return 1;
+        }
+        let (Some(tun), Ok(stream)) = (std::env::var_os("SCHRUMBI_FAKE_TUN"), UnixStream::connect(&config.management)) else { return 1 };
+        let Ok(reader) = stream.try_clone() else { return 1 };
+        let (to, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut input = io::BufReader::new(reader);
+            while let Some(line) = read_line(&mut input) {
+                if to.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        for signal in [libc::SIGHUP, libc::SIGINT, libc::SIGTERM] {
+            unsafe {
+                libc::signal(signal, caught as *const () as libc::sighandler_t);
+            }
+        }
+        let mut management = Management { stream, lines };
+        management.say(">INFO:OpenVPN Management Interface Version 5 -- type 'help' for more info");
+        management.say(">HOLD:Waiting for hold release:0");
+        loop {
+            match management.poll() {
+                Poll::Line(words) if words.first().map(String::as_str) == Some("hold") && words.get(1).map(String::as_str) == Some("release") => {
+                    management.say("SUCCESS: hold release succeeded");
+                    break;
+                }
+                Poll::Line(_) | Poll::Idle => {}
+                Poll::Over => return 0,
+            }
+        }
+        if config.login {
+            match login_dialogue(&mut management, &has) {
+                Some(true) => {}
+                Some(false) => {
+                    while !matches!(management.poll(), Poll::Over) {}
+                    return 1;
+                }
+                None => return 0,
+            }
+        }
+        let program = config.dev_node.strip_prefix("unix:").unwrap_or_default().to_string();
+        let Ok((mine, theirs)) = UnixDatagram::pair() else { return 1 };
+        let Ok(tun_stream) = UnixStream::connect(tun) else { return 1 };
+        use std::os::fd::AsRawFd;
+        let inherited = theirs.as_raw_fd();
+        let stdout_fd = std::env::var("SCHRUMBI_FAKE_STDOUT_FD").ok().and_then(|v| v.parse::<i32>().ok());
+        let mut command = Command::new(&program);
+        command
+            .env("TUNTAP_SOCKET_FD", inherited.to_string())
+            .env("TUNTAP_DEV_TYPE", "tun")
+            .env("TUNTAP_MTU", "1400")
+            .env("ifconfig_local", "10.77.0.2")
+            .env("ifconfig_netmask", "255.255.255.0")
+            .env("foreign_option_1", "dhcp-option DNS 10.77.0.1")
+            .envs(config.setenv.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        unsafe {
+            command.pre_exec(move || {
+                libc::fcntl(inherited, libc::F_SETFD, 0);
+                if let Some(fd) = stdout_fd {
+                    libc::close(fd);
+                }
+                Ok(())
+            });
+        }
+        let Ok(mut child) = command.spawn() else { return 1 };
+        drop(theirs);
+        log_line(format!("tun pid={}", child.id()));
+        management.say(">STATE:1700000000,CONNECTED,SUCCESS,10.77.0.2,127.0.0.1,1194,,");
+        let pump = std::thread::spawn(move || bridge::run(mine, tun_stream, Guard::None));
+        while matches!(management.poll(), Poll::Line(_) | Poll::Idle) {
+            if pump.is_finished() || matches!(child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+        }
+        let signal = SIGNAL.load(Ordering::SeqCst);
+        if signal != 0 && !SIGNAL_LOGGED.load(Ordering::SeqCst) {
+            log_signal(signal);
+        }
+        if let Ok(id) = i32::try_from(child.id()) {
+            unsafe {
+                libc::kill(id, libc::SIGINT);
+            }
+        }
+        let _ = child.wait();
         0
     }
 }

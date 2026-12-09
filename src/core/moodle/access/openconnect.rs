@@ -17,7 +17,7 @@ use super::external::{self, Found};
 use super::relay::Start;
 use super::stack::{self, Problem, Shared, Stack};
 use super::Gateway;
-use crate::core::i18n::tr;
+use crate::core::i18n::{tr, trf};
 use crate::core::moodle::scrub_all;
 
 const SETTLE: Duration = Duration::from_millis(250);
@@ -147,7 +147,7 @@ fn env_for(gateway: &Gateway) -> Env {
     Env::default()
 }
 
-fn signal_group(child: &Child, signal: i32) {
+pub(super) fn signal_group(child: &Child, signal: i32) {
     if let Some(pid) = i32::try_from(child.id()).ok().filter(|p| *p > 1) {
         unsafe {
             libc::kill(-pid, signal);
@@ -155,7 +155,7 @@ fn signal_group(child: &Child, signal: i32) {
     }
 }
 
-fn stop(child: &mut Child, signal: i32, wait: Duration) {
+pub(super) fn stop(child: &mut Child, signal: i32, wait: Duration) {
     if matches!(child.try_wait(), Ok(Some(_))) {
         return;
     }
@@ -422,7 +422,7 @@ pub(super) fn parse_cookie(out: &str) -> Option<Cookie> {
 pub fn login(gateway: &Gateway) -> io::Result<Login> {
     match env_for(gateway).find() {
         Found::Ready { path, .. } => Login::spawn(&path, gateway),
-        _ => Err(io::Error::new(io::ErrorKind::NotFound, tr("Für diesen Zugang braucht Schrumbi das Hilfsprogramm OpenConnect."))),
+        _ => Err(io::Error::new(io::ErrorKind::NotFound, trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&"OpenConnect"]))),
     }
 }
 
@@ -497,7 +497,7 @@ impl Session {
     }
 }
 
-fn keep_lines(stream: impl Read + Send + 'static, lines: Arc<Mutex<VecDeque<String>>>) {
+pub(super) fn keep_lines(stream: impl Read + Send + 'static, lines: Arc<Mutex<VecDeque<String>>>) {
     std::thread::spawn(move || {
         let mut pending = Vec::new();
         let mut stream = stream;

@@ -2457,5 +2457,14 @@
   "Deine Uni verlangt eine Anmeldung, die nur ihr eigenes VPN-Programm kann. Schalte es wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.": "Your university requires a sign-in that only its own VPN program can do. Switch it on as usual and Schrumbi reaches Moodle by itself.",
   "Der VPN-Zugang deiner Uni antwortet gerade nicht.": "Your university's VPN access is not answering right now.",
   "Das ist ein Zugang für %@. Unter Windows geht er nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.": "This is an access for %@. On Windows it only works for the whole computer: switch on your university's VPN as usual and Schrumbi reaches Moodle by itself.",
-  "Die Anmeldung hat zu lange gedauert. Versuch es noch einmal.": "Signing in took too long. Try again."
+  "Die Anmeldung hat zu lange gedauert. Versuch es noch einmal.": "Signing in took too long. Try again.",
+  "Das ist eine OpenVPN-Datei. Unter Windows geht OpenVPN nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.": "This is an OpenVPN file. On Windows OpenVPN only works for the whole computer: switch on your university's VPN as usual and Schrumbi reaches Moodle by itself.",
+  "Dein OpenVPN ist dafür zu alt. Schrumbi braucht Version 2.7 oder neuer.": "Your OpenVPN is too old for this. Schrumbi needs version 2.7 or newer.",
+  "Diese OpenVPN-Datei verweist auf weitere Dateien. Lade bei deiner Uni bitte die Datei, in der alles enthalten ist.": "This OpenVPN file points to other files. Please download the file from your university that contains everything.",
+  "In dieser OpenVPN-Datei steht kein Server. Lade bei deiner Uni bitte die vollständige Datei.": "This OpenVPN file names no server. Please download the complete file from your university.",
+  "OpenVPN über %@": "OpenVPN via %@",
+  "OpenVPN über %@ (%@)": "OpenVPN via %@ (%@)",
+  "Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.": "For this access Schrumbi needs the helper program %@.",
+  "OpenVPN wurde unerwartet beendet.": "OpenVPN ended unexpectedly.",
+  "OpenVPN fragt nach etwas, das Schrumbi nicht beantworten kann.": "OpenVPN asks for something Schrumbi cannot answer."
 }

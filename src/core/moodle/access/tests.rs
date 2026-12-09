@@ -69,8 +69,17 @@ fn any_handed_over_text_is_recognised() {
     assert!(matches!(detect(&conf(), Some("uni.conf")), Detected::Ready(Access::WireGuard { ref name, .. }) if name == "uni.conf"));
     let tcp = conf().replace("[Peer]", "[Peer]\nProxyEndpoint = https://vpn.example/proxyguard");
     assert_eq!(detect(&tcp, None), Detected::Unsupported(Unsupported::WireGuardTcp));
-    assert_eq!(detect("client\ndev tun\nremote vpn.uni.de 1194\n<ca>\n</ca>", None), Detected::Unsupported(Unsupported::OpenVpn));
-    assert_eq!(detect("irgendwas", Some("uni.ovpn")), Detected::Unsupported(Unsupported::OpenVpn));
+    #[cfg(unix)]
+    {
+        assert!(matches!(detect("client\ndev tun\nremote vpn.uni.de 1194\n<ca>\n</ca>", None), Detected::Ready(Access::OpenVpn { .. })));
+        assert!(matches!(detect("irgendwas", Some("uni.ovpn")), Detected::Broken(ref m) if m.contains("kein Server")));
+    }
+    #[cfg(not(unix))]
+    {
+        assert_eq!(detect("client\ndev tun\nremote vpn.uni.de 1194\n<ca>\n</ca>", None), Detected::Unsupported(Unsupported::OpenVpn));
+        assert_eq!(detect("irgendwas", Some("uni.ovpn")), Detected::Unsupported(Unsupported::OpenVpn));
+        assert!(Unsupported::OpenVpn.message().contains("Unter Windows"));
+    }
     assert!(matches!(detect("<?xml version=\"1.0\"?><AnyConnectProfile><ServerList><HostEntry><HostName>x</HostName></HostEntry></ServerList></AnyConnectProfile>", Some("p.xml")), Detected::Broken(ref m) if m.contains("keine Adresse")));
     assert!(matches!(detect("vpn.uni-beispiel.de", None), Detected::Ready(Access::OpenConnect { .. })));
     assert_eq!(detect("<plist>IKEv2</plist>", Some("uni.mobileconfig")), Detected::Unsupported(Unsupported::Ipsec));
@@ -575,7 +584,7 @@ mod packets {
         let (starts, cuts) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(Vec::new())));
         let relay = relay::Relay::open(None).unwrap();
         relay.set_tunnel(Some(Tunnel::Start(tunnel(moodle, starts.clone(), cuts.clone()))));
-        let route = Route { proxy: ureq::Proxy::new(&relay.proxy_url()).unwrap(), outer: "127.0.0.1".into(), health: Some(relay.health.clone()) };
+        let route = Route { proxy: ureq::Proxy::new(&relay.proxy_url()).unwrap(), outer: "127.0.0.1".into(), health: Some(relay.health.clone()), program: "" };
         (server, site, relay, route, starts, cuts)
     }
 
@@ -630,6 +639,13 @@ fn helper_entry() {
                 };
                 mock::fake_openconnect(args)
             }
+            "openvpn" => {
+                let args = match std::env::var("SCHRUMBI_TEST_ARGS") {
+                    Ok(joined) => joined.lines().map(str::to_string).collect(),
+                    Err(_) => std::env::args().skip_while(|a| a != "--").skip(1).collect(),
+                };
+                mock::fake_openvpn(args)
+            }
             "bridge" => bridge::entry().unwrap_or(1),
             _ => return,
         };
@@ -651,13 +667,13 @@ mod openconnect_flow {
     use super::*;
     use crate::core::moodle::mock::{FakeGateway, Launch, fake_gateway};
 
-    fn helper_args() -> Vec<String> {
+    pub(super) fn helper_args() -> Vec<String> {
         let parent = module_path!().rsplit_once("::").map_or("", |(parent, _)| parent);
         let path = parent.split_once("::").map_or("", |(_, rest)| rest);
         ["--exact".to_string(), format!("{path}::helper_entry"), "--nocapture".to_string(), "--quiet".to_string()].into()
     }
 
-    fn bridge_wrapper() -> std::path::PathBuf {
+    pub(super) fn bridge_wrapper() -> std::path::PathBuf {
         static WRAPPER: OnceLock<std::path::PathBuf> = OnceLock::new();
         WRAPPER
             .get_or_init(|| {
@@ -990,5 +1006,387 @@ mod openconnect_flow {
             let phase_two = rig.fake.lines().into_iter().find(|l| l.starts_with("run phase=2 ")).unwrap();
             assert!(phase_two.contains("--cookie-on-stdin --servercert pin-sha256:FAKEPIN= --resolve vpn.uni-netz.test:127.0.0.1 --script-tun --script exec \"$SCHRUMBI_BRIDGE_EXE\" --reconnect-timeout 30 -- https://vpn.uni-netz.test/"), "{phase_two}");
         }
+    }
+}
+
+const KEY_LINE: &str = "SECRETKEYLINE0123456789";
+
+fn ovpn_text(extra: &str) -> String {
+    format!("client\ndev tun\nproto udp\nremote vpn.uni-netz.test 1194\nauth-user-pass\n{extra}<ca>\n-----BEGIN CERTIFICATE-----\nQ0VSVEZJS0FU\n-----END CERTIFICATE-----\n</ca>\n<key>\n-----BEGIN PRIVATE KEY-----\n{KEY_LINE}\n-----END PRIVATE KEY-----\n</key>\n")
+}
+
+#[test]
+fn openvpn_lines_are_split_like_openvpn_does() {
+    assert_eq!(openvpn::tokens("up \"a b\" c # x"), ["up", "a b", "c"]);
+    assert_eq!(openvpn::tokens("  \t--Up\t'x y'  "), ["--Up", "x y"]);
+    assert_eq!(openvpn::tokens("u\\p \"q\\\"r\""), ["up", "q\"r"]);
+    assert_eq!(openvpn::tokens("\"up\" x"), ["up", "x"]);
+    assert!(openvpn::tokens("# nur Kommentar").is_empty() && openvpn::tokens(";up x").is_empty() && openvpn::tokens("").is_empty());
+    assert_eq!(openvpn::quote("a\"b\\c\n"), "\"a\\\"b\\\\c\"");
+}
+
+#[test]
+fn the_config_filter_drops_scripts_and_adds_the_bridge() {
+    let evil = "client\nremote vpn.uni-netz.test 1194\nup /bin/evil\nscript-security 3\nplugin x\nmanagement 1.2.3.4 1\nsetenv X y\n--up /bin/evil2\n\"down\" /bin/evil3\nUP /bin/evil4\nu\\p /bin/evil5\nroute-up /bin/evil6\n \t Client-Connect /bin/evil7\nauth-user-pass pw.txt\ndev tap\ndev-node /dev/tun0\nlog /tmp/x\npkcs11-providers /tmp/evil.so\nverb 3\n<up>\nfoo\n</up>\n<ca>\n</ca> junk\nup /bin/evil8\n<key>\nup /bin/evil\nsetenv KEPT value\n</key>\n<tls-auth>\nscript-security 3\n</tls-auth>\n";
+    let kept = openvpn::filtered(evil);
+    for n in 2..=8 {
+        assert!(!kept.contains(&format!("/bin/evil{n}")), "{n}: {kept}");
+    }
+    for gone in ["plugin x", "management 1.2.3.4", "setenv X y", "dev tap", "dev-node /dev/tun0", "log /tmp/x", "pw.txt", "evil.so", "foo", "<up>"] {
+        assert!(!kept.contains(gone), "{gone}: {kept}");
+    }
+    assert_eq!(kept.matches("up /bin/evil\n").count(), 1);
+    assert!(kept.contains("<key>\nup /bin/evil\nsetenv KEPT value\n</key>\n") && kept.contains("<tls-auth>\nscript-security 3\n</tls-auth>\n"));
+    assert!(kept.contains("client\nremote vpn.uni-netz.test 1194\n") && kept.contains("verb 3\n") && kept.contains("</ca> junk\n"));
+    assert_eq!(kept.matches("script-security").count(), 1);
+
+    let runtime = openvpn::Runtime { bridge_exe: "/x y/schrumbi", bridge_socket: "/t/b.sock", token: "tok123", management: "/t/m.sock", login: true, passwords: true };
+    let full = openvpn::assembled(evil, &runtime);
+    assert!(full.starts_with(&kept));
+    let added: Vec<&str> = full.get(kept.len()..).unwrap_or_default().lines().filter(|l| !l.starts_with("up ")).collect();
+    #[cfg(unix)]
+    assert!(full.lines().any(|l| l.starts_with("up \"/") && l.ends_with("true\"")));
+    assert_eq!(
+        added,
+        [
+            "dev tun",
+            "dev-node \"unix:/x y/schrumbi\"",
+            "script-security 2",
+            "setenv SCHRUMBI_BRIDGE_SOCKET \"/t/b.sock\"",
+            "setenv SCHRUMBI_BRIDGE_TOKEN \"tok123\"",
+            "management \"/t/m.sock\" unix",
+            "management-client",
+            "management-hold",
+            "management-query-passwords",
+            "auth-user-pass",
+            "auth-retry interact",
+            "auth-nocache",
+            "pull-filter ignore \"redirect-gateway\"",
+            "pull-filter ignore \"route-ipv6\"",
+            "pull-filter ignore \"block-outside-dns\"",
+            "route-noexec",
+        ]
+    );
+    let quiet = openvpn::assembled("remote a.b 1\n", &openvpn::Runtime { login: false, passwords: false, ..runtime });
+    assert!(!quiet.contains("management-query-passwords") && !quiet.contains("auth-user-pass") && !quiet.contains("auth-retry") && quiet.contains("management-hold"));
+    assert!(openvpn::assembled("remote a.b 1", &openvpn::Runtime { login: false, passwords: false, ..runtime }).starts_with("remote a.b 1\ndev tun\n"));
+}
+
+#[test]
+fn what_an_openvpn_file_asks_for_is_read_from_it() {
+    let plain = ovpn_text("");
+    assert!(openvpn::needs_login(&plain) && !openvpn::needs_login("remote a.b 1\n") && openvpn::needs_login("remote a.b 1\n--auth-user-pass\n") && openvpn::needs_login("remote a.b 1\n<auth-user-pass>\nu\np\n</auth-user-pass>\n"));
+    assert!(!openvpn::passwords(&plain) && openvpn::passwords("<key>\n-----BEGIN ENCRYPTED PRIVATE KEY-----\nx\n</key>\n") && openvpn::passwords("<pkcs12>\nx\n</pkcs12>\n"));
+    assert_eq!(openvpn::remote_hosts("<connection>\nremote a.uni 1194 udp\n</connection>\nremote b.uni\n#remote c.uni\n"), ["a.uni", "b.uni"]);
+    assert_eq!(openvpn::outer_hosts("remote a.uni 1\nhttp-proxy proxy.uni 3128\nsocks-proxy s.uni\n"), ["a.uni", "proxy.uni", "s.uni"]);
+    let secrets = openvpn::secret_lines("<key>\n  K1\n\nK2\n</key>\n<tls-crypt>\nT1\n</tls-crypt>\n<ca>\nCA1\n</ca>\n<secret>\nS1\n</secret>\n");
+    assert_eq!(secrets, ["K1", "K2", "T1", "S1"]);
+}
+
+#[cfg(unix)]
+mod openvpn_flow {
+    use std::net::SocketAddr;
+
+    use super::openconnect_flow::{bridge_wrapper, helper_args};
+    use super::super::external::{self, Found};
+    use super::super::openconnect::{Ask, Fail};
+    use super::super::openvpn::{self, Env, Step};
+    use super::super::stack::Problem;
+    use super::*;
+    use crate::core::moodle::mock::{FakeGateway, Launch, fake_gateway};
+
+    struct Rig {
+        #[allow(dead_code)]
+        server: mock::Server,
+        site: Site,
+        fake: FakeGateway,
+        vpn: OpenVpn,
+        relay: relay::Relay,
+    }
+
+    impl Rig {
+        fn new(name: &str, scenario: &str, idle: Option<Duration>, big: u64) -> Rig {
+            let (server, site) = vpn_mock(big);
+            let moodle: SocketAddr = server.direct.trim_start_matches("http://").parse().unwrap();
+            let launch = Launch { exe: std::env::current_exe().unwrap(), args: helper_args(), libtest: true, scenario: Some(scenario.to_string()) };
+            let fake = fake_gateway(moodle, launch).unwrap();
+            let vpn = OpenVpn { name: format!("{name}.ovpn"), config: ovpn_text(""), user: "student".into(), password: "geheim".into() };
+            openvpn::use_in_tests(&vpn.name, Env { program: Some(fake.bin.join("openvpn")), bridge_exe: Some(bridge_wrapper()) });
+            Rig { server, site, fake, vpn, relay: relay::Relay::open(idle).unwrap() }
+        }
+
+        fn access(&self) -> Access {
+            Access::OpenVpn { vpn: self.vpn.clone() }
+        }
+
+        fn route(&self) -> Route {
+            route_for(&self.access(), Some(&self.relay)).unwrap()
+        }
+
+        fn program(&self) -> std::path::PathBuf {
+            self.fake.bin.join("openvpn")
+        }
+
+        fn runs(&self) -> usize {
+            self.fake.lines().iter().filter(|l| l.starts_with("run phase=2 ")).count()
+        }
+
+        fn signals(&self) -> Vec<String> {
+            self.fake.lines().iter().filter_map(|l| l.strip_prefix("signal ")).map(|l| l.rsplit(' ').next().unwrap_or_default().to_string()).collect()
+        }
+
+        fn pid(&self, prefix: &str) -> i32 {
+            let line = self.fake.lines().into_iter().rev().find(|l| l.starts_with(prefix)).unwrap();
+            line.split_whitespace().find_map(|w| w.strip_prefix("pid=")).unwrap().parse().unwrap()
+        }
+
+        fn login(&self) -> Result<String, Error> {
+            login_with(&self.site, USER, PASSWORD, Some(&self.route()))
+        }
+
+        fn finish(&self) {
+            self.relay.set_tunnel(None);
+        }
+    }
+
+    fn alive(pid: i32) -> bool {
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+
+    fn drive(session: &mut openvpn::Session) -> Step {
+        session.next(Duration::from_secs(20))
+    }
+
+    fn executable(path: &std::path::Path, script: &str) {
+        std::fs::write(path, script).unwrap();
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn openvpn_version_is_read() {
+        let rig = Rig::new("version", "plain", None, 0);
+        match external::probe_openvpn(&rig.program()) {
+            Found::Ready { path, version, protocols } => {
+                assert_eq!((path, version), (rig.program(), (2, 7)));
+                assert!(protocols.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        let old = scratch("old-openvpn").join("openvpn");
+        executable(&old, "#!/bin/sh\necho 'OpenVPN 2.6.8 x86_64-pc-linux-gnu [SSL (OpenSSL)]'\nexit 1\n");
+        assert!(matches!(external::probe_openvpn(&old), Found::TooOld { version: (2, 6), .. }));
+        assert!(openvpn_too_old_answer().contains("2.7"));
+        executable(&old, "#!/bin/sh\necho 'OpenVPN 2.7.0 x86_64-pc-linux-gnu'\nexit 1\n");
+        assert!(matches!(external::probe_openvpn(&old), Found::Ready { version: (2, 7), .. }));
+        executable(&old, "#!/bin/sh\necho 'OpenVPN 3.1 something'\nexit 1\n");
+        assert!(matches!(external::probe_openvpn(&old), Found::Ready { version: (3, 1), .. }));
+        executable(&old, "#!/bin/sh\necho 'OpenConnect version v9.12'\n");
+        assert!(matches!(external::probe_openvpn(&old), Found::Missing { .. }));
+        assert!(matches!(external::probe_openvpn(&old.with_file_name("fehlt")), Found::Missing { .. }));
+        let brew = scratch("brew-openvpn").join("brew");
+        executable(&brew, "#!/bin/sh\necho 'Error: kaputt'\nexit 1\n");
+        assert_eq!(external::install_openvpn(&brew).unwrap_err().to_string(), "Error: kaputt");
+        executable(&brew, "#!/bin/sh\n[ \"$*\" = \"install openvpn\" ] && [ \"$HOMEBREW_NO_AUTO_UPDATE\" = 1 ]\n");
+        external::install_openvpn(&brew).unwrap();
+        assert!(external::install_openvpn(&brew.with_file_name("fehlt")).is_err());
+        assert!(external::OPENVPN_GUIDE_MAC.starts_with("https://") && external::OPENVPN_GUIDE_LINUX.starts_with("https://"));
+        assert!(openvpn_windows_answer().contains("Unter Windows"));
+    }
+
+    #[test]
+    fn openvpn_files_are_recognised_and_external_files_refused() {
+        let text = ovpn_text("");
+        let Detected::Ready(access @ Access::OpenVpn { .. }) = detect(&text, Some("uni.ovpn")) else { panic!("not recognised") };
+        let Access::OpenVpn { vpn } = &access else { panic!() };
+        assert_eq!((vpn.name.as_str(), vpn.config.as_str(), vpn.host().as_str()), ("uni.ovpn", text.as_str(), "vpn.uni-netz.test"));
+        assert!(vpn.needs_login() && vpn.user.is_empty() && vpn.password.is_empty());
+        assert!(access.summary().contains("vpn.uni-netz.test") && access.summary().contains("uni.ovpn"));
+        assert!(matches!(detect(&text, None), Detected::Ready(a) if !a.summary().contains('(')));
+        let keyed = OpenVpn { password: "geheim".into(), ..vpn.clone() };
+        let secrets = Access::OpenVpn { vpn: keyed.clone() }.secrets();
+        assert!(secrets.iter().any(|s| s == KEY_LINE) && secrets.iter().any(|s| s == "geheim") && !secrets.iter().any(|s| s == "Q0VSVEZJS0FU"));
+        let shown = format!("{keyed:?} {:?}", Access::OpenVpn { vpn: keyed.clone() });
+        assert!(!shown.contains(KEY_LINE) && !shown.contains("geheim") && !shown.contains("BEGIN"), "{shown}");
+        let json = serde_json::to_string(&Access::OpenVpn { vpn: keyed.clone() }).unwrap();
+        assert!(json.contains("\"kind\":\"openvpn\""));
+        assert_eq!(serde_json::from_str::<Access>(&json).unwrap(), Access::OpenVpn { vpn: keyed });
+        assert!(serde_json::from_str::<Access>(&json.replace(",\"user\":\"\",\"password\":\"geheim\"", "")).is_ok());
+
+        for external in ["ca ca.crt", "cert x.crt", "key x.key", "tls-auth ta.key 1", "tls-crypt t.key", "auth-user-pass pw.txt", "pkcs12 x.p12", "secret s.key", "--ca \"mit leerzeichen.crt\""] {
+            let got = detect(&format!("client\nremote vpn.uni.de 1194\n{external}\n"), Some("x.ovpn"));
+            assert!(matches!(&got, Detected::Broken(m) if m.contains("weitere Dateien")), "{external}: {got:?}");
+        }
+        for inline in ["ca [inline]", "auth-user-pass", "dh none", "key-direction 1", "# ca datei.crt"] {
+            assert!(matches!(detect(&format!("client\nremote vpn.uni.de 1194\n{inline}\n"), None), Detected::Ready(_)), "{inline}");
+        }
+        assert!(matches!(detect("client\n<connection>\nremote a.uni 1\n</connection>\n", None), Detected::Ready(Access::OpenVpn { vpn }) if vpn.host() == "a.uni"));
+        for bare in ["client\ndev tun\nauth-user-pass\n", "irgendwas"] {
+            assert!(matches!(detect(bare, Some("x.ovpn")), Detected::Broken(m) if m.contains("kein Server")), "{bare}");
+        }
+    }
+
+    #[test]
+    fn login_through_openvpn_and_download() {
+        let rig = Rig::new("download", "plain", None, 24 << 20);
+        let route = rig.route();
+        let token = login_with(&rig.site, USER, PASSWORD, Some(&route)).unwrap();
+        assert_eq!(token, mock::TOKEN);
+        assert!(rig.relay.running());
+        let client = Client::with_route(rig.site.clone(), token, Some(route.clone()));
+        let listing = client.listing(&AtomicBool::new(false)).unwrap();
+        assert_eq!((listing.courses.len(), listing.files.len()), (2, 7));
+        let dir = scratch("openvpn-download");
+        for file in &listing.files {
+            let started = Instant::now();
+            let path = client.download(file, &dir, &file.name, &AtomicBool::new(false), |_| {}).unwrap();
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), file.size);
+            if file.size == 24 << 20 {
+                eprintln!("24 MiB through OpenVPN in {:?}", started.elapsed());
+            }
+        }
+        assert_eq!(login_with(&rig.site, USER, "falsch", Some(&route)), Err(Error::WrongLogin));
+        let health = rig.relay.health.lock().unwrap().clone();
+        assert!(health.handshake.is_some() && health.problem.is_none() && health.bytes > 0);
+        assert_eq!(rig.runs(), 1);
+        assert!(test(&rig.access(), &rig.server.address, Some(&rig.relay)).is_ok());
+        assert_eq!(rig.runs(), 1);
+        assert!(rig.fake.lines().iter().any(|l| l == "config stdin=true"));
+        rig.finish();
+    }
+
+    #[test]
+    fn static_and_dynamic_challenges_are_asked() {
+        for (name, scenario, label) in [("static", "sc", "Bitte Code eingeben"), ("dynamic", "crv1", "Code aus der App")] {
+            let rig = Rig::new(name, scenario, None, 0);
+            assert!(rig.login().is_err());
+            assert_eq!(openvpn::pending(), Some(Ask::Code { label: label.into() }));
+            assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::NeedsYou));
+            assert!(trouble(&rig.route()).contains("Code"));
+            assert!(rig.login().is_err());
+            assert_eq!(rig.runs(), 1);
+            let mut session = openvpn::login(&rig.vpn).unwrap();
+            assert_eq!(drive(&mut session), Step::Ask(Ask::Code { label: label.into() }));
+            session.answer("123456");
+            assert_eq!(drive(&mut session), Step::Done);
+            openvpn::adopt(&rig.vpn, session);
+            assert!(openvpn::pending().is_none());
+            assert_eq!(rig.login().unwrap(), mock::TOKEN);
+            assert_eq!(rig.runs(), 2);
+            let mut wrong = openvpn::login(&rig.vpn).unwrap();
+            assert!(matches!(drive(&mut wrong), Step::Ask(Ask::Code { .. })));
+            wrong.answer("000000");
+            assert_eq!(drive(&mut wrong), Step::Failed(Fail::WrongPassword));
+            drop(wrong);
+            rig.finish();
+        }
+    }
+
+    #[test]
+    fn a_wrong_openvpn_password_is_tried_exactly_once() {
+        let rig = Rig::new("wrongpw", "wrongpw", None, 0);
+        let started = Instant::now();
+        assert!(rig.login().is_err());
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::WrongPassword));
+        assert!(trouble(&rig.route()).contains("Passwort"));
+        wait_until(|| !rig.relay.running());
+        assert!(rig.login().is_err());
+        assert!(rig.login().is_err());
+        assert_eq!(rig.runs(), 1);
+        assert_eq!(rig.fake.lines().iter().filter(|l| l.starts_with("auth accepted=")).count(), 1);
+        openvpn::saved(&rig.vpn);
+        assert!(rig.login().is_err());
+        assert_eq!(rig.runs(), 2);
+        rig.finish();
+    }
+
+    #[test]
+    fn a_missing_or_fenced_openvpn_is_one_calm_sentence() {
+        let rig = Rig::new("missing", "plain", None, 0);
+        let vpn = OpenVpn { name: "nobody.ovpn".into(), ..rig.vpn.clone() };
+        openvpn::use_in_tests(&vpn.name, Env { program: Some(scratch("none").join("openvpn")), bridge_exe: None });
+        let access = Access::OpenVpn { vpn: vpn.clone() };
+        let route = route_for(&access, Some(&rig.relay)).unwrap();
+        assert!(login_with(&rig.site, USER, PASSWORD, Some(&route)).is_err());
+        assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::ProgramMissing));
+        assert!(trouble(&route).contains("OpenVPN") && !trouble(&route).contains("OpenConnect"));
+        assert!(openvpn::login(&vpn).err().is_some_and(|e| e.to_string().contains("OpenVPN")));
+        let off = OpenVpn { name: "off.ovpn".into(), config: ovpn_text("").replace("vpn.uni-netz.test", "vpn.beispiel-uni.example"), ..vpn };
+        openvpn::use_in_tests(&off.name, Env { program: Some(rig.program()), bridge_exe: None });
+        assert_eq!(openvpn::login(&off).err().map(|e| e.kind()), Some(std::io::ErrorKind::PermissionDenied));
+        let proxied = OpenVpn { name: "proxied.ovpn".into(), config: ovpn_text("http-proxy proxy.beispiel-uni.example 3128\n"), ..off };
+        openvpn::use_in_tests(&proxied.name, Env { program: Some(rig.program()), bridge_exe: None });
+        assert_eq!(openvpn::login(&proxied).err().map(|e| e.kind()), Some(std::io::ErrorKind::PermissionDenied));
+        rig.finish();
+    }
+
+    #[test]
+    fn no_openvpn_process_survives() {
+        let rig = Rig::new("survive", "plain", None, 0);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        let (pid, tun) = (rig.pid("run phase=2 "), rig.pid("tun "));
+        assert!(alive(pid) && alive(tun));
+        rig.finish();
+        wait_until(|| !alive(pid) && !alive(tun));
+        assert_eq!(rig.signals(), ["SIGTERM"]);
+
+        let rig = Rig::new("idle", "plain", Some(Duration::from_millis(400)), 0);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        let (pid, tun) = (rig.pid("run phase=2 "), rig.pid("tun "));
+        wait_until(|| !rig.relay.running());
+        wait_until(|| !alive(pid) && !alive(tun));
+        assert_eq!(rig.signals(), ["SIGTERM"]);
+        assert_eq!(rig.login().unwrap(), mock::TOKEN);
+        assert_eq!(rig.runs(), 2);
+        rig.finish();
+
+        let rig = Rig::new("abrupt", "plain", None, 0);
+        let mut session = openvpn::login(&rig.vpn).unwrap();
+        assert_eq!(drive(&mut session), Step::Done);
+        let (stream, hello) = rt().block_on(session.door().accept(Duration::from_secs(20))).unwrap();
+        assert!(hello.link().is_some());
+        let (pid, tun) = (rig.pid("run phase=2 "), rig.pid("tun "));
+        assert!(alive(pid));
+        drop(stream);
+        assert!(session.exited(Duration::from_secs(5)));
+        assert_eq!(rig.signals(), ["SIGTERM"]);
+        wait_until(|| !alive(pid) && !alive(tun));
+        drop(session);
+    }
+
+    #[test]
+    fn openvpn_secrets_never_reach_the_command_line_or_errors() {
+        for (name, scenario) in [("secrets-plain", "plain"), ("secrets-code", "sc")] {
+            let rig = Rig::new(name, scenario, None, 0);
+            if scenario == "sc" {
+                let mut session = openvpn::login(&rig.vpn).unwrap();
+                assert!(matches!(drive(&mut session), Step::Ask(_)));
+                session.answer("123456");
+                assert_eq!(drive(&mut session), Step::Done);
+                openvpn::adopt(&rig.vpn, session);
+            }
+            assert_eq!(rig.login().unwrap(), mock::TOKEN);
+            rig.finish();
+            wait_until(|| !rig.signals().is_empty());
+            let log = rig.fake.lines().join("\n");
+            for secret in ["geheim", "123456", KEY_LINE, "SCRV1", "CRV1", "SCHRUMBI_BRIDGE", "unix:", "student"] {
+                assert!(!log.contains(secret), "{secret} in {log}");
+            }
+            let started = rig.fake.lines().into_iter().find(|l| l.starts_with("run phase=2 ")).unwrap();
+            assert!(started.ends_with("argv=--config stdin"), "{started}");
+            assert!(log.contains("config stdin=true"));
+        }
+
+        let rig = Rig::new("leak", "leak", None, 0);
+        let mut session = openvpn::login(&rig.vpn).unwrap();
+        let Step::Failed(Fail::Other(text)) = drive(&mut session) else { panic!("no failure") };
+        assert!(!text.contains(KEY_LINE) && !text.contains("geheim") && text.contains("•••"), "{text}");
+        drop(session);
+        assert!(rig.login().is_err());
+        let sentence = trouble(&rig.route());
+        assert!(!sentence.contains(KEY_LINE) && !sentence.contains("geheim"), "{sentence}");
+        let shown = test(&rig.access(), &rig.server.address, Some(&rig.relay)).unwrap_err();
+        assert!(!shown.contains(KEY_LINE) && !shown.contains("geheim"), "{shown}");
+        rig.finish();
     }
 }

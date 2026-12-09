@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncReadExt;
 
-const SOCKET_VAR: &str = "SCHRUMBI_BRIDGE_SOCKET";
-const TOKEN_VAR: &str = "SCHRUMBI_BRIDGE_TOKEN";
-const EXE_VAR: &str = "SCHRUMBI_BRIDGE_EXE";
+pub(crate) const SOCKET_VAR: &str = "SCHRUMBI_BRIDGE_SOCKET";
+pub(crate) const TOKEN_VAR: &str = "SCHRUMBI_BRIDGE_TOKEN";
+pub(crate) const EXE_VAR: &str = "SCHRUMBI_BRIDGE_EXE";
 const HELLO_LIMIT: usize = 64 * 1024;
 const BUFFER: libc::c_int = 1 << 20;
 const POLL: Duration = Duration::from_millis(250);
