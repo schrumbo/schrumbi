@@ -851,7 +851,7 @@ mod openconnect_flow {
     fn group_and_code_are_asked_and_answered() {
         let rig = Rig::new("ask", "group,code", None, 0);
         assert!(rig.login().is_err());
-        assert!(matches!(openconnect::pending(), Some(Ask::Group { .. } | Ask::Code { .. })));
+        assert!(matches!(openconnect::pending(&rig.gateway), Some(Ask::Group { .. } | Ask::Code { .. })));
         assert!(trouble(&rig.route()).contains("Code"));
         assert!(rig.login().is_err());
         assert_eq!((rig.runs(1), rig.runs(2)), (1, 0));
@@ -1011,7 +1011,7 @@ mod openconnect_flow {
         for (name, scenario, label) in [("second", "second-password", "Second Password"), ("passcode", "passcode", "Passcode")] {
             let rig = Rig::new(name, scenario, None, 0);
             assert!(rig.login().is_err());
-            assert_eq!(openconnect::pending(), Some(Ask::Code { label: label.into() }));
+            assert_eq!(openconnect::pending(&rig.gateway), Some(Ask::Code { label: label.into() }));
             assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::NeedsYou));
             assert!(rig.login().is_err());
             assert_eq!((rig.runs(1), rig.runs(2)), (1, 0));
@@ -1062,7 +1062,7 @@ mod openconnect_flow {
             let problem = rig.relay.health.lock().unwrap().problem;
             match scenario {
                 "silent-prompt" => {
-                    assert_eq!(openconnect::pending(), Some(Ask::Code { label: "Token".into() }));
+                    assert_eq!(openconnect::pending(&rig.gateway), Some(Ask::Code { label: "Token".into() }));
                     assert_eq!(problem, Some(Problem::NeedsYou));
                     let mut login = openconnect::login(&rig.gateway).unwrap();
                     assert_eq!(drive(&mut login), Step::Ask(Ask::Code { label: "Token".into() }));
@@ -1497,7 +1497,7 @@ mod openvpn_flow {
         for (name, scenario, label) in [("static", "sc", "Bitte Code eingeben"), ("static-concat", "sc-concat", "Bitte Code eingeben"), ("dynamic", "crv1", "Code aus der App")] {
             let rig = Rig::new(name, scenario, None, 0);
             assert!(rig.login().is_err());
-            assert_eq!(openvpn::pending(), Some(Ask::Code { label: label.into() }));
+            assert_eq!(openvpn::pending(&rig.vpn), Some(Ask::Code { label: label.into() }));
             assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::NeedsYou));
             assert!(trouble(&rig.route()).contains("Code"));
             assert!(rig.login().is_err());
@@ -1507,7 +1507,7 @@ mod openvpn_flow {
             session.answer("123456");
             assert_eq!(drive(&mut session), Step::Done);
             openvpn::adopt(&rig.vpn, session);
-            assert!(openvpn::pending().is_none());
+            assert!(openvpn::pending(&rig.vpn).is_none());
             assert_eq!(rig.login().unwrap(), mock::TOKEN);
             assert_eq!(rig.runs(), 2);
             let mut wrong = openvpn::login(&rig.vpn).unwrap();
@@ -1603,7 +1603,7 @@ mod openvpn_flow {
             let problem = rig.relay.health.lock().unwrap().problem;
             match scenario {
                 "crtext" => {
-                    assert_eq!(openvpn::pending(), Some(Ask::Code { label: "Bitte Code eingeben".into() }));
+                    assert_eq!(openvpn::pending(&rig.vpn), Some(Ask::Code { label: "Bitte Code eingeben".into() }));
                     assert_eq!(problem, Some(Problem::NeedsYou));
                     let mut session = openvpn::login(&rig.vpn).unwrap();
                     assert_eq!(drive(&mut session), Step::Ask(Ask::Code { label: "Bitte Code eingeben".into() }));

@@ -734,8 +734,8 @@ pub fn fail_text(fail: &openconnect::Fail) -> String {
 #[cfg(unix)]
 pub fn pending_of(access: &Access) -> Option<openconnect::Ask> {
     match access {
-        Access::OpenConnect { .. } => openconnect::pending(),
-        Access::OpenVpn { .. } => openvpn::pending(),
+        Access::OpenConnect { gateway } => openconnect::pending(gateway),
+        Access::OpenVpn { vpn } => openvpn::pending(vpn),
         Access::WireGuard { .. } | Access::Proxy { .. } => None,
     }
 }
