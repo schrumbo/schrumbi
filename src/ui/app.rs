@@ -463,6 +463,9 @@ fn acts_behind_dialog(k: &Keystroke, window: &Window) -> bool {
     let os = host_os();
     let same = |keys: &str| Keystroke::parse_with_os(keys, os).is_ok_and(|p| p.modifiers == k.modifiers && p.key == k.key);
     let typing = super::sheets::typing(window);
+    if same(&cmd("z")) && window.context_stack().iter().any(|c| c.contains("MoodleAccess")) {
+        return false;
+    }
     if !typing && [cmd("z"), cmd("shift-z"), cmd("y")].iter().any(|keys| same(keys)) {
         return true;
     }
@@ -498,6 +501,7 @@ pub fn bind_keys(cx: &mut App) {
         kb(cmd("v"), gpui_kit::component::input::Paste, Some("Root")),
         kb(cmd("a"), gpui_kit::component::input::SelectAll, Some("Root")),
         kb(cmd("z"), Undo, Some("MainWindow")),
+        kb(cmd("z"), Undo, Some("MoodleAccess")),
         kb(cmd("shift-z"), Redo, Some("MainWindow")),
         kb(cmd("s"), Save, None),
         kb(cmd("shift-w"), CloseWindow, None),

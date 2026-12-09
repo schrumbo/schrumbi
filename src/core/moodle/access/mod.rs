@@ -682,7 +682,7 @@ pub fn route() -> Option<Route> {
 
 /// The sentence for a university that wants a code or a group chosen by the person.
 pub fn needs_you_text() -> String {
-    tr("Deine Uni fragt wieder nach einem Code.")
+    tr("Deine Uni fragt nach einem Code.")
 }
 
 /// The sentence for a certificate that the person has to confirm.

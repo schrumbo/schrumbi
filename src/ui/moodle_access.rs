@@ -1,6 +1,8 @@
 mod signin;
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -98,6 +100,60 @@ impl Helper {
             (Helper::OpenVpn, true) => external::OPENVPN_GUIDE_MAC,
             (Helper::OpenVpn, false) => external::OPENVPN_GUIDE_LINUX,
         }
+    }
+}
+
+#[derive(Clone)]
+struct Reveal {
+    scroll: ScrollHandle,
+    field: Rc<Cell<bool>>,
+    note: Rc<Cell<bool>>,
+}
+
+impl Reveal {
+    fn new() -> Self {
+        Self { scroll: ScrollHandle::new(), field: Rc::new(Cell::new(false)), note: Rc::new(Cell::new(false)) }
+    }
+
+    fn show(&self, target: Bounds<Pixels>, window: &mut Window) -> bool {
+        let scroll = &self.scroll;
+        let view = scroll.bounds();
+        if view.size.height <= px(0.) {
+            window.on_next_frame(|window, _| window.refresh());
+            return false;
+        }
+        let margin = px(space::M);
+        let offset = scroll.offset();
+        let y = if target.top() < view.top() + margin {
+            offset.y + (view.top() + margin - target.top())
+        } else if target.bottom() > view.bottom() - margin {
+            offset.y - (target.bottom() - (view.bottom() - margin))
+        } else {
+            return true;
+        };
+        let y = y.clamp(-scroll.max_offset().y, px(0.));
+        if y != offset.y {
+            scroll.set_offset(point(offset.x, y));
+            window.on_next_frame(|window, _| window.refresh());
+        }
+        true
+    }
+
+    fn watch<T: Focusable + 'static>(&self, flag: &Rc<Cell<bool>>, focus: Option<Entity<T>>) -> impl IntoElement {
+        let (reveal, flag) = (self.clone(), flag.clone());
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| {
+                if !flag.get() || focus.as_ref().is_some_and(|field| !field.focus_handle(cx).is_focused(window)) {
+                    return;
+                }
+                if reveal.show(bounds, window) {
+                    flag.set(false);
+                }
+            },
+        )
+        .absolute()
+        .size_full()
     }
 }
 
@@ -201,6 +257,7 @@ pub struct MoodleAccess {
     keep: FocusHandle,
     back: FocusHandle,
     paste_clear: bool,
+    reveal: Reveal,
     run: u64,
     code: Entity<InputState>,
     code_clear: bool,
@@ -260,10 +317,10 @@ impl MoodleAccess {
             cx.subscribe(&user, typed),
             cx.subscribe(&password, typed),
             cx.subscribe(&address_field, typed),
-            cx.subscribe(&code, |p, _: Entity<InputState>, e: &InputEvent, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    p.answer_code(cx);
-                }
+            cx.subscribe(&code, |p, _: Entity<InputState>, e: &InputEvent, cx| match e {
+                InputEvent::PressEnter { .. } => p.answer_code(cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
             }),
         ];
         let known_address = address.or_else(|| account::load().map(|a| a.site)).filter(|a| !a.trim().is_empty());
@@ -297,6 +354,7 @@ impl MoodleAccess {
             keep: cx.focus_handle(),
             back: cx.focus_handle(),
             paste_clear: false,
+            reveal: Reveal::new(),
             run: 0,
             code,
             code_clear: false,
@@ -327,6 +385,7 @@ impl MoodleAccess {
                 let _ = p.update(cx, |p, cx| {
                     if p.typed == typed {
                         p.broken_shown = true;
+                        p.reveal.note.set(true);
                         cx.notify();
                     }
                 });
@@ -396,7 +455,7 @@ impl MoodleAccess {
 
     fn gateway_aim(&self, access: &Access, cx: &App) -> Option<Aim> {
         if !cfg!(unix) {
-            return Some(Aim::Other);
+            return Some(Aim::Back);
         }
         let probed = self.probed.as_ref().filter(|p| Some(p.helper) == Helper::of(access))?;
         let ask_address = self.known_address.is_none() && self.address.read(cx).value().trim().is_empty();
@@ -421,7 +480,8 @@ impl MoodleAccess {
             Detected::Ready(_) if ask_address => Some(Aim::Address),
             Detected::Ready(Access::Proxy { proxy }) if proxy.user.is_empty() => Some(Aim::User),
             Detected::Ready(_) => Some(Aim::Primary),
-            Detected::Unsupported(_) => Some(Aim::Other),
+            Detected::Unsupported(access::Unsupported::WireGuardTcp) => Some(Aim::Other),
+            Detected::Unsupported(_) => Some(Aim::Back),
             Detected::Broken(_) => self.aim,
         };
         if let Detected::Ready(Access::Proxy { proxy }) = &found {
@@ -455,6 +515,7 @@ impl MoodleAccess {
             let _ = p.update(cx, |p, cx| {
                 if p.typed == typed {
                     p.broken_shown = true;
+                    p.reveal.note.set(true);
                     p.aim = Some(Aim::Paste);
                     p.take(found, cx);
                 }
@@ -471,7 +532,14 @@ impl MoodleAccess {
         self.optional = false;
         self.aim = Some(Aim::Paste);
         self.prefill = Some((String::new(), String::new()));
-        self.paste_clear = true;
+        let text = self.paste.read(cx).value().to_string();
+        if !text.trim().is_empty() {
+            let found = access::detect(&text, None);
+            if let Detected::Broken(_) = found {
+                self.broken_shown = true;
+                self.take(found, cx);
+            }
+        }
         cx.notify();
     }
 
@@ -855,7 +923,7 @@ impl MoodleAccess {
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(accent).bg(wash))
             .on_drop(cx.listener(|p, paths: &ExternalPaths, _, cx| p.dropped(paths, cx)))
             .on_click(cx.listener(|p, _, _, cx| p.choose(cx)))
-            .tooltip(tip(tr("eduVPN? Lade dort eine WireGuard-Datei herunter.")))
+            .tooltip(tip(format!("{} {}", tr("Die Datei bekommst du beim Rechenzentrum deiner Uni."), tr("eduVPN? Lade dort eine WireGuard-Datei herunter."))))
             .child(icon("file-up", iconsize::L, t.secondary))
             .child(div().text_color(t.ink).child(if cfg!(unix) { tr("VPN-Datei hierher ziehen") } else { tr("WireGuard-Datei (.conf) hierher ziehen") }))
             .child(div().text_size(px(font::CALLOUT)).text_color(accent).child(tr("Datei auswählen…")))
@@ -880,34 +948,31 @@ impl MoodleAccess {
         tag("moodle-access-back", label.clone(), Button::new("moodle-access-back").label(label).track_focus(&self.back).disabled(off).on_click(cx.listener(|p, _, _, cx| p.back(cx))))
     }
 
-    fn labeled(label: String, input: &Entity<InputState>, off: bool, id: &'static str, hint: Option<String>, t: &Theme) -> Div {
+    fn labeled(&self, label: String, input: &Entity<InputState>, off: bool, id: &'static str, hint: Option<String>, t: &Theme) -> Div {
         let label = match hint {
             Some(hint) => div().id(SharedString::from(format!("{id}-label"))).tooltip(tip(hint)).child(label).into_any_element(),
             None => label.into_any_element(),
         };
-        div().flex().flex_col().gap(px(space::XS)).child(div().flex().text_size(px(font::CALLOUT)).text_color(t.secondary).child(label)).child(marked(div().id(id).child(Input::new(input).disabled(off)), "input"))
+        div().flex().flex_col().gap(px(space::XS)).child(div().flex().text_size(px(font::CALLOUT)).text_color(t.secondary).child(label)).child(marked(div().id(id).relative().child(Input::new(input).disabled(off)).child(self.reveal.watch(&self.reveal.field, Some(input.clone()))), "input"))
     }
 
     fn login_fields(&self, running: bool, t: &Theme) -> Div {
         div()
             .flex()
             .gap(px(space::M))
-            .child(Self::labeled(tr("Benutzername"), &self.user, running, "moodle-access-user", None, t).flex_1())
-            .child(Self::labeled(tr("Passwort"), &self.password, running, "moodle-access-password", Some(tr("Schrumbi merkt es sich nur auf diesem Computer.")), t).flex_1())
+            .child(self.labeled(tr("Benutzername"), &self.user, running, "moodle-access-user", None, t).flex_1())
+            .child(self.labeled(tr("Passwort"), &self.password, running, "moodle-access-password", Some(tr("Schrumbi merkt es sich nur auf diesem Computer.")), t).flex_1())
     }
 
     fn connect_row(&self, show_anyway: bool, ready: bool, t: &Theme, cx: &mut Context<Self>) -> Div {
         let running = self.check == Check::Running;
         let failed = matches!(self.check, Check::Failed(_));
-        let dead = matches!(&self.check, Check::Failed(e) if *e == access::system_wide_text());
         let first = !access::is_saved();
+        let label = if failed { tr("Erneut versuchen") } else { tr("Verbinden") };
         row()
-            .when(!dead, |d| {
-                let label = if failed { tr("Erneut versuchen") } else { tr("Verbinden") };
-                d.child(tag("moodle-access-connect", label.clone(), Button::new("moodle-access-connect").primary().label(label).track_focus(&self.primary).loading(running).disabled(running || !ready).on_click(cx.listener(|p, _, _, cx| p.connect(false, cx)))))
-            })
+            .child(tag("moodle-access-connect", label.clone(), Button::new("moodle-access-connect").primary().label(label).track_focus(&self.primary).loading(running).disabled(running || !ready).on_click(cx.listener(|p, _, _, cx| p.connect(false, cx)))))
             .child(self.back_button(running, cx))
-            .when(show_anyway && failed && first && !dead, |d| d.child(link_button("moodle-access-anyway", tr("Trotzdem speichern"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(|p, _, _, cx| p.connect(true, cx)))))
+            .when(show_anyway && failed && first, |d| d.child(link_button("moodle-access-anyway", tr("Trotzdem speichern"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(|p, _, _, cx| p.connect(true, cx)))))
     }
 
     fn ask_pane(&self, ask: &Ask, mark: impl IntoElement, t: &Theme, cx: &mut Context<Self>) -> Pane {
@@ -923,14 +988,15 @@ impl MoodleAccess {
                     .child(cancel(tr("Abbrechen"))),
             ),
             Ask::Code { label } => {
-                let label = if label.trim().is_empty() { tr("Code") } else { label.clone() };
-                pane.put(Self::labeled(label, &self.code, running, "moodle-access-code", None, t)).act(row().child(tag("moodle-access-continue", tr("Weiter"), Button::new("moodle-access-continue").primary().label(tr("Weiter")).loading(running).disabled(running).on_click(cx.listener(|p, _, _, cx| p.answer_code(cx))))).child(cancel(tr("Abbrechen"))))
+                let hint = Some(label.trim().to_string()).filter(|l| !l.is_empty() && l.to_lowercase() != "code");
+                let empty = self.code.read(cx).value().trim().is_empty();
+                pane.put(self.labeled(tr("Code"), &self.code, running, "moodle-access-code", hint, t)).act(row().child(tag("moodle-access-continue", tr("Weiter"), Button::new("moodle-access-continue").primary().label(tr("Weiter")).loading(running).disabled(running || empty).on_click(cx.listener(|p, _, _, cx| p.answer_code(cx))))).child(cancel(tr("Abbrechen"))))
             }
             Ask::Trust { changed, .. } => {
                 let (leave_label, trust_label) = (tr("Nicht verbinden"), if *changed { tr("Wieder vertrauen") } else { tr("Vertrauen") });
                 let leave = Button::new("moodle-access-distrust").label(leave_label.clone()).disabled(running).on_click(cx.listener(|p, _, _, cx| p.cancel_ask(cx)));
                 let trust = Button::new("moodle-access-trust").label(trust_label.clone()).loading(running).disabled(running).on_click(cx.listener(|p, _, _, cx| p.trust(cx)));
-                let (leave, trust) = if *changed { (leave.primary().track_focus(&self.primary), trust) } else { (leave, trust.primary().tooltip(tr("Nur, wenn die Adresse von deiner Uni stammt und richtig geschrieben ist."))) };
+                let (leave, trust) = if *changed { (leave.primary().track_focus(&self.primary), trust) } else { (leave, trust.tooltip(tr("Nur, wenn die Adresse von deiner Uni stammt und richtig geschrieben ist."))) };
                 pane.put(sentence(if *changed { tr("Meist hat deine Uni nur etwas erneuert.") } else { tr("Schrumbi kann das nicht selbst prüfen.") }, t)).act(row().child(tag("moodle-access-distrust", leave_label, leave)).child(tag("moodle-access-trust", trust_label, trust)))
             }
         }
@@ -944,12 +1010,14 @@ impl MoodleAccess {
     }
 
     fn gateway(&self, access: &Access, t: &Theme, cx: &mut Context<Self>) -> Pane {
-        if !cfg!(unix) {
+        let dead = matches!(&self.check, Check::Failed(e) if *e == access::system_wide_text());
+        if !cfg!(unix) || dead {
             let name = match access {
                 Access::OpenConnect { gateway } => gateway.protocol.label().to_string(),
                 _ => "OpenVPN".to_string(),
             };
-            return self.system_wide(name, tr("Das geht nur mit dem VPN-Programm"), Some(tr("Geht unter Windows nur für den ganzen Computer.")), tr("Schalte es ein, dann klappt Moodle von selbst."), t, cx);
+            let why = (!cfg!(unix)).then(|| tr("Geht unter Windows nur für den ganzen Computer."));
+            return self.system_wide(name, tr("Nur mit dem VPN-Programm deiner Uni"), why, tr("Schalte es ein, dann klappt Moodle von selbst."), t, cx);
         }
         let mark = found_status(access, t);
         let Some(helper) = Helper::of(access) else { return Pane::new(tr("Zugang erkannt")).put(mark) };
@@ -990,7 +1058,7 @@ impl MoodleAccess {
             pane = pane.put(self.login_fields(running, t));
         }
         if self.known_address.is_none() {
-            pane = pane.put(Self::labeled(tr("Moodle-Adresse"), &self.address, running, "moodle-access-address", None, t));
+            pane = pane.put(self.labeled(tr("Moodle-Adresse"), &self.address, running, "moodle-access-address", None, t));
         }
         pane.act(self.connect_row(false, !login || self.can_login(cx), t, cx))
     }
@@ -1005,7 +1073,7 @@ impl MoodleAccess {
                     pane = pane.put(self.login_fields(running, t));
                 }
                 if self.known_address.is_none() {
-                    pane = pane.put(Self::labeled(tr("Moodle-Adresse"), &self.address, running, "moodle-access-address", None, t));
+                    pane = pane.put(self.labeled(tr("Moodle-Adresse"), &self.address, running, "moodle-access-address", None, t));
                 }
                 pane.act(self.connect_row(true, true, t, cx))
             }
@@ -1015,7 +1083,11 @@ impl MoodleAccess {
                     access::Unsupported::AnyConnect | access::Unsupported::Ipsec => Some(tr("Geht nur für den ganzen Computer.")),
                     access::Unsupported::WireGuardTcp => None,
                 };
-                self.system_wide(kind.name(), kind.heading(), why, kind.message(), t, cx)
+                let heading = match kind {
+                    access::Unsupported::WireGuardTcp => kind.heading(),
+                    access::Unsupported::OpenVpn | access::Unsupported::AnyConnect | access::Unsupported::Ipsec => tr("Nur mit dem VPN-Programm deiner Uni"),
+                };
+                self.system_wide(kind.name(), heading, why, kind.message(), t, cx)
             }
             _ => {
                 let broken = match &self.candidate {
@@ -1023,10 +1095,11 @@ impl MoodleAccess {
                     _ => None,
                 };
                 let mut pane = Pane::new(if self.replacing { tr("Zugang ersetzen") } else { tr("Moodle über das Uni-Netz") })
-                    .put(div().flex().flex_col().gap(px(space::XS)).child(self.drop_zone(t, cx)).child(caption(tr("Die Datei bekommst du beim Rechenzentrum deiner Uni."), t)))
-                    .put(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(tr("Oder Adresse einfügen"))).child(marked(div().id("moodle-access-paste").child(Textarea::new(&self.paste)), "input")));
+                    .put(sentence(tr("Zieh die VPN-Datei deiner Uni hierher oder füg die Adresse ein."), t))
+                    .put(self.drop_zone(t, cx))
+                    .put(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(tr("Oder einfügen"))).child(marked(div().id("moodle-access-paste").relative().child(Textarea::new(&self.paste)).child(self.reveal.watch(&self.reveal.field, Some(self.paste.clone()))), "input")));
                 if let Some(why) = broken {
-                    pane = pane.put(notice(why, icon("info", iconsize::S, t.secondary), t));
+                    pane = pane.put(notice(why, icon("info", iconsize::S, t.secondary), t).relative().child(self.reveal.watch::<InputState>(&self.reveal.note, None)));
                 }
                 if self.replacing { pane.act(row().child(tag("moodle-access-keep", tr("Abbrechen"), Button::new("moodle-access-keep").label(tr("Abbrechen")).track_focus(&self.keep).on_click(cx.listener(|p, _, _, cx| p.keep(cx)))))) } else { pane }
             }
@@ -1070,7 +1143,7 @@ impl MoodleAccess {
             .child(tag("moodle-access-done", tr("Fertig"), Button::new("moodle-access-done").label(tr("Fertig")).when(!needs_you, |b| b.primary().track_focus(&self.primary)).disabled(running).on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed)))));
         let mut pane = Pane::new(heading).put(mark);
         if self.known_address.is_none() {
-            pane = pane.put(Self::labeled(tr("Moodle-Adresse"), &self.address, running, "moodle-access-address", None, t));
+            pane = pane.put(self.labeled(tr("Moodle-Adresse"), &self.address, running, "moodle-access-address", None, t));
         }
         pane.act(actions)
     }
@@ -1099,8 +1172,12 @@ impl Render for MoodleAccess {
         let saved = access::load();
         let setting_up = saved.is_none() || self.replacing;
         let removed_visible = self.removed_visible();
-        match self.aim.take() {
-            Some(Aim::Paste) if setting_up && self.candidate.is_none() && !removed_visible => self.paste.update(cx, |s, cx| s.focus(window, cx)),
+        let aim = self.aim.take();
+        if matches!(aim, Some(Aim::Paste | Aim::User | Aim::Password | Aim::Address | Aim::Code)) {
+            self.reveal.field.set(true);
+        }
+        match aim {
+            Some(Aim::Paste) if setting_up && matches!(self.candidate, None | Some(Detected::Broken(_))) && !removed_visible => self.paste.update(cx, |s, cx| s.focus(window, cx)),
             Some(Aim::User) => self.user.update(cx, |s, cx| s.focus(window, cx)),
             Some(Aim::Password) if self.candidate.is_some() => {
                 self.password.update(cx, |s, cx| {
@@ -1140,8 +1217,9 @@ impl Render for MoodleAccess {
             _ => self.setup(&t, cx),
         };
         let line = self.result_line(&t);
-        let reserve = in_saved && self.ask.is_none();
-        let slot = match (line, reserve) {
+        let reserve = in_saved && self.ask.is_none() && self.check != Check::Idle;
+        let dead = matches!(&self.check, Check::Failed(e) if *e == access::system_wide_text()) && !in_saved;
+        let slot = match (line.filter(|_| !dead), reserve && !dead) {
             (Some(l), true) => Some(div().min_h(px(control::S)).flex().items_center().child(l)),
             (Some(l), false) => Some(l),
             (None, true) => Some(div().min_h(px(control::S))),
@@ -1160,6 +1238,7 @@ impl Render for MoodleAccess {
         div()
             .id("moodle-access")
             .track_focus(&self.root)
+            .key_context("MoodleAccess")
             .on_action(cx.listener(|p, _: &Cancel, _, cx| {
                 if !p.escape(cx) {
                     cx.propagate();
@@ -1168,8 +1247,6 @@ impl Render for MoodleAccess {
             .on_action(cx.listener(|p, _: &super::app::Undo, _, cx| {
                 if p.removed_visible() {
                     p.undo_remove(cx);
-                } else {
-                    cx.propagate();
                 }
             }))
             .flex()
@@ -1177,18 +1254,32 @@ impl Render for MoodleAccess {
             .max_h(px(room))
             .child(
                 div()
-                    .id("moodle-access-body")
+                    .id("moodle-access-scroll")
+                    .size_full()
                     .min_h_0()
+                    .relative()
                     .flex()
                     .flex_col()
-                    .gap(px(space::L))
-                    .px(px(space::XL))
-                    .pt(px(space::XL))
-                    .pb(px(if pinned { space::M } else { space::XL }))
-                    .overflow_y_scrollbar()
-                    .child(head)
-                    .children(removed)
-                    .child(pane.body),
+                    .overflow_hidden()
+                    .child(
+                        div().id("moodle-access-area").size_full().flex().flex_col().track_scroll(&self.reveal.scroll).overflow_y_scroll().child(
+                            div()
+                                .id("moodle-access-body")
+                                .flex_none()
+                                .h_auto()
+                                .min_h_full()
+                                .flex()
+                                .flex_col()
+                                .gap(px(space::L))
+                                .px(px(space::XL))
+                                .pt(px(space::XL))
+                                .pb(px(if pinned { space::M } else { space::XL }))
+                                .child(head)
+                                .children(removed)
+                                .child(pane.body),
+                        ),
+                    )
+                    .vertical_scrollbar(&self.reveal.scroll),
             )
             .when(pinned, |d| d.child(div().flex().flex_col().gap(px(space::M)).px(px(space::XL)).pb(px(space::XL)).children(pane.actions).children(slot)))
     }
