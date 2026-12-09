@@ -311,12 +311,13 @@ pub fn save(access: &Access) -> std::io::Result<()> {
 /// Deletes the saved access with its keys and passwords; Moodle is reached directly again.
 pub fn forget() -> std::io::Result<()> {
     let old = load();
+    file().map_or(Ok(()), |f| forget_at(&f))?;
     if old.is_some() {
         *REMOVED.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = old;
     }
     *current() = Some(None);
     apply(None);
-    file().map_or(Ok(()), |f| forget_at(&f))
+    Ok(())
 }
 
 pub(crate) fn save_at(path: &Path, access: &Access) -> std::io::Result<()> {
@@ -324,10 +325,7 @@ pub(crate) fn save_at(path: &Path, access: &Access) -> std::io::Result<()> {
 }
 
 pub(crate) fn forget_at(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+    super::account::remove_private(path)
 }
 
 fn apply(access: Option<&Access>) {
@@ -415,6 +413,10 @@ pub fn trouble(route: &Route) -> String {
 
 /// Opens the sign-in page of the Moodle at `address` through `access`, without signing in. Blocks; call it off the UI thread.
 pub fn test(access: &Access, address: &str, relay: Option<&relay::Relay>) -> Result<(), String> {
+    try_access(access, address, relay).map_err(|e| super::scrub_all(&e, &access.secrets()))
+}
+
+fn try_access(access: &Access, address: &str, relay: Option<&relay::Relay>) -> Result<(), String> {
     let site = super::Site::parse(address).map_err(|e| e.message())?;
     let relay = relay.or_else(|| match access {
         Access::WireGuard { .. } if load().as_ref() == Some(access) => relay::Relay::get(),
