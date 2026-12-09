@@ -36,6 +36,8 @@ Alle Kürzel, so wie sie gerade eingestellt sind. Ändern kannst du sie in {key:
 | {ui:Notizen} | {key:goNotes} |
 | {ui:Karten} | {key:goCards} |
 | {ui:Moodle} | {key:goMoodle} |
+| {ui:Moodle-Abgaben} | {key:goMoodleTasks} |
+| {ui:Neues aus Moodle} | {key:goMoodleNews} |
 | Erstes, zweites, drittes Modul | {key:goModule1}, {key:goModule2}, {key:goModule3} |
 | {ui:Zurück} | {key:goBack} |
 | {ui:Vorwärts} | {key:goForward} |
@@ -85,6 +87,19 @@ Alle Kürzel, so wie sie gerade eingestellt sind. Ändern kannst du sie in {key:
 | {ui:Strichstärke: Dünn} | {key:inkThin} |
 | {ui:Strichstärke: Dick} | {key:inkThick} |
 | {ui:Mit Markierungen exportieren} | {key:exportMarkedPdf} |
+
+## Moodle
+
+| Befehl | Kürzel |
+|---|---|
+| {ui:Abgeben} | {key:submitAssignment} |
+| {ui:Als Entwurf sichern} | {key:saveSubmissionDraft} |
+| {ui:Dateien hinzufügen} | {key:addSubmissionFiles} |
+| {ui:Vorige Abgabe} | {key:previousAssignment} |
+| {ui:Nächste Abgabe} | {key:nextAssignment} |
+| {ui:Alle gelesen} | {key:markAllRead} |
+
+Sie wirken auf der Moodle-Seite, sobald {ui:Abgaben aus Moodle} eingeschaltet ist.
 
 ## Editor
 

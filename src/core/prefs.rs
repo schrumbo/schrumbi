@@ -292,6 +292,14 @@ pub struct Prefs {
     pub moodle_seen: bool,
     /// Moodle courses the user folded (`true`) or unfolded (`false`) against their default, by course id.
     pub moodle_folded: BTreeMap<String, bool>,
+    /// Assignments from Moodle show among the deadlines and can be handed in from Schrumbi.
+    pub moodle_assignments: bool,
+    /// The offer to hand in from Schrumbi was answered or closed.
+    pub moodle_offer_closed: bool,
+    /// System notifications per kind of Moodle news, by kind key; missing kinds follow their default.
+    pub moodle_alerts: BTreeMap<String, bool>,
+    /// The part of the Moodle page used last: `files`, `tasks` or `news`.
+    pub moodle_part: String,
 }
 
 impl Default for Prefs {
@@ -372,6 +380,10 @@ impl Default for Prefs {
             moodle_sort: false,
             moodle_seen: false,
             moodle_folded: BTreeMap::new(),
+            moodle_assignments: false,
+            moodle_offer_closed: false,
+            moodle_alerts: BTreeMap::new(),
+            moodle_part: String::new(),
         }
     }
 }

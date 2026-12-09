@@ -259,7 +259,7 @@ fn details(l: &Library, a: &Assignment, t: &Theme, note: &Entity<TextareaState>,
         }));
     }
 
-    let due_row: AnyElement = if a.is_manual() {
+    let due_row: AnyElement = if a.is_manual() || l.is_moodle(&a.id) {
         info_row("calendar", day::due(a.due, l.now), None, t).into_any_element()
     } else {
         let move_id = id.clone();
@@ -280,7 +280,14 @@ fn details(l: &Library, a: &Assignment, t: &Theme, note: &Entity<TextareaState>,
         info = info.child(info_row("calendar-clock", tr("Termin verschoben"), Some(t.orange), t));
     }
 
-    let primary = if !e.status.is_closed() && a.upload && !e.files.is_empty() {
+    let primary = if l.is_moodle(&a.id) {
+        let up = id.clone();
+        let label = match e.status {
+            Status::Uploaded | Status::Done => tr("In Moodle ansehen"),
+            _ => tr("Abgeben"),
+        };
+        div().flex_1().child(Button::new("moodle-submit").primary().w_full().icon(menu_icon("file-up")).label(label).tooltip(tr("Öffnet die Abgabe auf der Moodle-Seite")).on_click(move |_, _, cx| super::upload::begin(&up, cx)))
+    } else if !e.status.is_closed() && a.upload && !e.files.is_empty() {
         let (up, mark) = (id.clone(), id.clone());
         let help = match module.and_then(|m| m.upload_link()) {
             Some(link) => trf("Öffnet %@ und stellt die Dateien zum Ziehen bereit", &[&link.title]),

@@ -16,6 +16,7 @@ use super::model::{Module, ModuleLink, StudyConfig};
 pub mod access;
 pub mod account;
 pub mod assign;
+pub mod plan;
 pub mod mock;
 mod mock_assign;
 pub mod record;

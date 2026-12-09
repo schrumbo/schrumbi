@@ -177,6 +177,11 @@ impl Kind {
         }
     }
 
+    /// Whether a system notification is shown for this kind unless the user said otherwise.
+    pub fn alerts_by_default(self) -> bool {
+        matches!(self, Kind::Comment | Kind::Feedback | Kind::Grade)
+    }
+
     pub fn label(self) -> String {
         match self {
             Kind::Comment => tr("Kommentare"),
@@ -829,6 +834,8 @@ pub struct Draft {
 pub struct Drafts {
     pub site: String,
     pub items: BTreeMap<i64, Draft>,
+    /// Assignments whose grade was offered for the grade list and answered.
+    pub grades: BTreeSet<i64>,
 }
 
 fn snapshot_file() -> Option<PathBuf> {
@@ -1141,7 +1148,8 @@ impl Client {
         Ok(id)
     }
 
-    fn fetch_temp(&self, file: &SubFile, dir: &Path, cancel: &AtomicBool) -> Result<PathBuf, Error> {
+    /// Loads a file of the submission into `dir`, e.g. to open it.
+    pub fn fetch_temp(&self, file: &SubFile, dir: &Path, cancel: &AtomicBool) -> Result<PathBuf, Error> {
         let remote = super::RemoteFile { url: file.url.clone(), size: file.size, mime: file.mime.clone(), name: super::local_name(&file.name), raw_name: file.name.clone(), ..Default::default() };
         self.download(&remote, dir, &remote.name, cancel, |_| {})
     }
@@ -1210,8 +1218,8 @@ impl Client {
         let v = self.call_switch("mod_assign_submit_for_grading", &[("assignmentid", task.id.to_string()), ("acceptsubmissionstatement", if accept { "1" } else { "0" }.into())])?;
         warnings(&v)?;
         let back = self.status(task.id)?;
-        if back.stage != Stage::Submitted {
-            return Err(if back.waiting_for > 0 { Error::Moodle(tr("Abgegeben. Moodle wartet noch auf deine Gruppe.")) } else { Error::Moodle(tr("Moodle hat die Abgabe nicht angenommen.")) });
+        if back.stage != Stage::Submitted && back.waiting_for == 0 {
+            return Err(Error::Moodle(tr("Moodle hat die Abgabe nicht angenommen.")));
         }
         Ok(back)
     }

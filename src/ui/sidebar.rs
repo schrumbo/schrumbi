@@ -58,7 +58,7 @@ fn entries(lib: &Library) -> Vec<Entry> {
         Entry { key: Some("cards"), route: Route::Cards, icon: "layers", label: tr("Karten"), shortcut: Some(ShortcutAction::GoCards), badge: crate::core::cards::counts("", crate::core::cards::now()).total(), urgent: false },
     ]
     .into_iter()
-    .chain(super::moodle_page::wanted(lib).then(|| Entry { key: Some("moodle"), route: Route::Moodle, icon: "cloud-download", label: tr("Moodle"), shortcut: Some(ShortcutAction::GoMoodle), badge: 0, urgent: false }))
+    .chain(super::moodle_page::wanted(lib).then(|| Entry { key: Some("moodle"), route: Route::Moodle, icon: "cloud-download", label: tr("Moodle"), shortcut: Some(ShortcutAction::GoMoodle), badge: lib.moodle_unread(), urgent: false }))
     .collect()
 }
 

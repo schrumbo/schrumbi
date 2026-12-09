@@ -24,6 +24,10 @@ const CAN_DRAG_OUT: bool = cfg!(any(target_os = "macos", target_os = "windows"))
 
 /// Starts the upload flow: opens the module's upload link and the floating upload panel.
 pub fn begin(id: &str, cx: &mut App) {
+    if let Some(task) = state::read(cx, |l| l.moodle_task(id).map(|t| t.id)) {
+        super::moodle_submit::show_task(task, cx);
+        return;
+    }
     act(cx, |l| l.begin_upload(id));
     open(cx);
 }

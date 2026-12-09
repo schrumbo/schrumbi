@@ -52,6 +52,53 @@ Downloaded files leave the list. When everything is in, it says {ui:Alles gelade
 Slides 03 (2026-12-09).pdf
 ````
 
+## Assignments
+
+Schrumbi can show your assignments from Moodle and hand them in directly. It stays off until you turn it on: {ui:Abgaben einschalten} in the menu at the top right, or {ui:Abgaben aus Moodle} in the settings.
+
+Then the page has three parts: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) and {ui:Neues} ({key:goMoodleNews}).
+
+- The due dates also show in the overview and the semester, with a small cloud. Schrumbi writes nothing into your study folder for this.
+- If you subscribed to the Moodle calendar, the assignment replaces the calendar entry; notes and status stay.
+- {ui:Abgeben} on a deadline leads here. A Moodle due date can only be moved or deleted in Moodle.
+
+| State | Means |
+|---|---|
+| {ui:Entwurf} | in Moodle, but not handed in yet |
+| {ui:Abgegeben} | Moodle confirmed the submission |
+| {ui:Bewertet} | grade and feedback are there |
+| {ui:Noch möglich} | due date passed, but Moodle still accepts it |
+| {ui:Geschlossen} | nothing goes anymore |
+
+### Hand In
+
+1. Drag files in or {ui:Dateien wählen …} ({key:addSubmissionFiles}). {ui:Passt vielleicht} suggests matching files from the module.
+2. Reorder by dragging the handle, {ui:Entfernen} with ×. For text: {ui:Text schreiben}.
+3. {ui:Abgeben} ({key:submitAssignment}). Schrumbi asks once, naming the assignment, files and due date; if Moodle requires a statement, it is there to tick.
+
+- Schrumbi checks type, size and count first; what doesn't fit shows in the row, and {ui:Abgeben} stays off.
+- {ui:Als Entwurf sichern} ({key:saveSubmissionDraft}) uploads without handing in.
+- Schrumbi reports success only after Moodle has reported the submission back.
+- While uploading there is {ui:Abbrechen}; nothing changes in Moodle then, and {ui:Noch einmal} tries again.
+- What you choose or type stays saved, even offline or after a crash.
+- {ui:Abgabe ändern}, and in the menu {ui:Abgabe entfernen} or {ui:Entwurf entfernen}, as long as Moodle allows it.
+- If your Moodle only allows handing in through the browser, it says so, with {ui:In Moodle öffnen}.
+
+### Comments and Feedback
+
+- Comments are below the submission; {ui:Kommentar schreiben …}, {key:return} sends.
+- {ui:Laden} puts feedback files into the submission folder, then {ui:Öffnen}.
+- Schrumbi offers a grade once for your record: {ui:Übernehmen} or ×. Nothing changes without a click.
+
+## News
+
+{ui:Neues} collects comments, feedback, grades, new assignments, changed and upcoming due dates and Moodle's notifications. A click leads there and marks it read; {ui:Alle gelesen} ({key:markAllRead}) marks everything.
+
+- The number on “Moodle” in the sidebar counts what is unread.
+- Turn system notifications on or off per kind in the settings under {ui:Aus Moodle}. Comments, feedback and grades are on; a notification never names a grade.
+- Schrumbi looks about every half hour, quietly in the background. If the university network needs you, it waits until you open the Moodle page.
+- Without a connection, the last state stays readable.
+
 ## Through the University Network
 
 Does Moodle only work on campus or with a VPN? Then Schrumbi uses your university's access, for Moodle only. The rest of your computer stays as it is. Below the sign-in or in the menu at the top right: {ui:Über das Uni-Netz verbinden…}. Once an access is saved, the menu item is called {ui:Uni-Netz-Zugang…}.

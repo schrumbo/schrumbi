@@ -171,6 +171,8 @@ const SEARCHABLE: &[(&str, Tab)] = &[
     ("Mitteilungen vor Deadlines", Tab::General),
     ("Erinnern", Tab::General),
     ("Zusätzlich am Vortag (Pflichtabgaben)", Tab::General),
+    ("Aus Moodle", Tab::General),
+    ("Abgaben aus Moodle", Tab::General),
     ("Kalenderdatei aktuell halten", Tab::General),
     ("Mit Apple Kalender abgleichen", Tab::General),
     ("Adresse", Tab::General),
@@ -1099,6 +1101,20 @@ impl Settings {
             ],
             t,
         );
+        let tasks_on = p.moodle_assignments;
+        let mut moodle_rows = vec![row(tr("Abgaben aus Moodle"), Switch::new("g-moodle-tasks").checked(tasks_on).on_click(|v, _, cx| super::moodle_tasks::set_enabled(*v, cx)), t)];
+        if tasks_on {
+            for kind in crate::core::moodle::assign::Kind::ALL {
+                let on = p.moodle_alerts.get(kind.key()).copied().unwrap_or_else(|| kind.alerts_by_default());
+                moodle_rows.push(row(kind.label(), Switch::new(SharedString::from(format!("g-moodle-{}", kind.key()))).checked(on).on_click(move |v, _, _| {
+                    let v = *v;
+                    prefs::update(|p| {
+                        p.moodle_alerts.insert(kind.key().into(), v);
+                    });
+                }), t));
+            }
+        }
+        let moodle = section(Some(tr("Aus Moodle")), Some(if tasks_on { tr("Aufgaben, Kommentare und Noten aus Moodle. Die Schalter darunter zeigen Mitteilungen des Systems; in der App steht alles unter Moodle → Neues.") } else { tr("Aufgaben aus deinen Kursen in der Planung und direkt hier abgeben.") }), moodle_rows, t);
         let source_root = state::read(cx, |l| l.root.clone()).unwrap_or_default().to_string_lossy().to_string();
         let source_value = p.calendar_sources.get(&source_root).cloned().unwrap_or_default();
         let mut fields = std::mem::take(&mut self.fields);
@@ -1241,7 +1257,7 @@ impl Settings {
             ],
             t,
         );
-        div().flex().flex_col().gap(px(space::XL)).child(language).children(own_designs).child(studium).child(naming).child(filing).child(grades).child(sidebar).child(hints).child(reminders).child(incoming).child(calendar).child(system).child(search).child(storage)
+        div().flex().flex_col().gap(px(space::XL)).child(language).children(own_designs).child(studium).child(naming).child(filing).child(grades).child(sidebar).child(hints).child(reminders).child(moodle).child(incoming).child(calendar).child(system).child(search).child(storage)
     }
 }
 

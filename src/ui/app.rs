@@ -57,6 +57,14 @@ actions!(
         GoInbox,
         GoCards,
         GoMoodle,
+        GoMoodleTasks,
+        GoMoodleNews,
+        SubmitAssignment,
+        SaveSubmissionDraft,
+        AddSubmissionFiles,
+        PreviousAssignment,
+        NextAssignment,
+        MarkAllRead,
         GoNotes,
         SearchFiles,
         NextTab,
@@ -223,7 +231,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &GoRecord, cx| route(Route::Record)(cx));
     cx.on_action(|_: &GoInbox, cx| route(Route::Inbox)(cx));
     cx.on_action(|_: &GoCards, cx| route(Route::Cards)(cx));
-    cx.on_action(|_: &GoMoodle, cx| route(Route::Moodle)(cx));
+    cx.on_action(|_: &GoMoodle, cx| super::moodle_page::open_part(super::moodle_page::Part::Files, cx));
+    cx.on_action(|_: &GoMoodleTasks, cx| super::moodle_page::open_part(super::moodle_page::Part::Tasks, cx));
+    cx.on_action(|_: &GoMoodleNews, cx| super::moodle_page::open_part(super::moodle_page::Part::News, cx));
+    cx.on_action(|_: &MarkAllRead, cx| super::moodle_tasks::mark_all_read(cx));
     cx.on_action(|_: &GoNotes, cx| act(cx, |l| l.show_notes()));
     cx.on_action(|_: &SearchFiles, cx| route(Route::Search)(cx));
     cx.on_action(|a: &GoModule, cx| route(Route::Module(a.0.clone()))(cx));
@@ -532,6 +543,14 @@ pub fn bind_keys(cx: &mut App) {
             binding(ShortcutAction::GoNotes, GoNotes, None),
             binding(ShortcutAction::GoCards, GoCards, None),
             binding(ShortcutAction::GoMoodle, GoMoodle, None),
+            super::moodle_tasks::enabled().then(|| binding(ShortcutAction::GoMoodleTasks, GoMoodleTasks, None)).flatten(),
+            super::moodle_tasks::enabled().then(|| binding(ShortcutAction::GoMoodleNews, GoMoodleNews, None)).flatten(),
+            binding(ShortcutAction::MarkAllRead, MarkAllRead, Some("MoodlePage")),
+            binding(ShortcutAction::SubmitAssignment, SubmitAssignment, Some("MoodleSubmit")),
+            binding(ShortcutAction::SaveSubmissionDraft, SaveSubmissionDraft, Some("MoodleSubmit")),
+            binding(ShortcutAction::AddSubmissionFiles, AddSubmissionFiles, Some("MoodleSubmit")),
+            binding(ShortcutAction::PreviousAssignment, PreviousAssignment, Some("MoodleSubmit")),
+            binding(ShortcutAction::NextAssignment, NextAssignment, Some("MoodleSubmit")),
             binding(ShortcutAction::GoForward, GoForward, None),
             binding(ShortcutAction::ShowGraph, ShowGraph, None),
             binding(ShortcutAction::ToggleExplorer, ToggleExplorer, None),
@@ -600,6 +619,11 @@ pub fn rebuild_menus(cx: &mut App) {
         MenuItem::action(tr("Notizen"), GoNotes),
         MenuItem::action(tr("Karten"), GoCards),
         MenuItem::action(tr("Moodle"), GoMoodle),
+    ];
+    if super::moodle_tasks::enabled() {
+        go.extend([MenuItem::action(tr("Moodle-Abgaben"), GoMoodleTasks), MenuItem::action(tr("Neues aus Moodle"), GoMoodleNews)]);
+    }
+    go.extend([
         MenuItem::separator(),
         MenuItem::action(tr("Tagesnotiz öffnen"), DailyNote),
         MenuItem::action(tr("Graph zeigen"), ShowGraph),
@@ -609,7 +633,7 @@ pub fn rebuild_menus(cx: &mut App) {
         MenuItem::action(tr("Nächster Tab"), NextTab),
         MenuItem::action(tr("Vorheriger Tab"), PreviousTab),
         MenuItem::separator(),
-    ];
+    ]);
     go.extend(modules.into_iter().enumerate().map(|(i, (id, name))| {
         let name = end_ellipsis(&name, MENU_NAME);
         if ShortcutAction::for_module(i).is_some() { MenuItem::action(name, GoModuleAt(i)) } else { MenuItem::action(name, GoModule(id)) }

@@ -387,6 +387,7 @@ fn chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
     let module = lib.module(a);
     let tint = t.palette(module.map_or("blue", |m| m.color.as_str()));
     let closed = e.status.is_closed();
+    let moodle = lib.is_moodle(&a.id);
     let selected = lib.is_selected(&a.id);
     let attention = lib.needs_action(a);
     let exam = a.kind == Kind::Exam;
@@ -419,7 +420,7 @@ fn chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
         .when(selected, |c| c.border(px(1.5)).border_color(t.accent))
         .tooltip(tip(help))
         .on_click(move |_, _, cx| act(cx, |l| l.select(Some(select_id.clone()))))
-        .when(!closed, |c| c.on_drag(DraggedCard { id: a.id.clone(), title: a.title.clone(), tint }, |d, _, _, cx| cx.new(|_| d.clone())))
+        .when(!closed && !moodle, |c| c.on_drag(DraggedCard { id: a.id.clone(), title: a.title.clone(), tint }, |d, _, _, cx| cx.new(|_| d.clone())))
         .child(div().absolute().top(px(space::XS)).bottom(px(space::XS)).left(px(space::XS)).w(px(cal::EDGE)).rounded_full().bg(edge))
         .when(exam, |c| c.child(icon("graduation-cap", iconsize::XS, t.readable(tint))))
         .child(if e.status == Status::Skipped { title.line_through() } else { title })
@@ -446,7 +447,7 @@ impl Render for DraggedCard {
 fn move_to_day(id: &str, date: NaiveDate, cx: &mut App) {
     let id = id.to_string();
     act(cx, |l| {
-        let Some(a) = l.assignment(&id).cloned() else { return };
+        let Some(a) = l.assignment(&id).cloned().filter(|a| !l.is_moodle(&a.id)) else { return };
         let Some(due) = calendar::same_time_on(a.due, date) else { return };
         if due.date_naive() == a.due.date_naive() {
             return;
@@ -632,6 +633,7 @@ pub fn deadline_card(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
     let module = lib.module(a);
     let tint = t.palette(module.map_or("blue", |m| m.color.as_str()));
     let closed = e.status.is_closed();
+    let moodle = lib.is_moodle(&a.id);
     let selected = lib.is_selected(&a.id);
     let attention = lib.needs_action(a);
     let border = if selected {
@@ -666,7 +668,7 @@ pub fn deadline_card(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
         .cursor_pointer().key_nav()
         .tooltip(tip(help))
         .on_click(move |_, _, cx| act(cx, |l| l.select(Some(select_id.clone()))))
-        .when(!closed, |c| c.on_drag(DraggedCard { id: a.id.clone(), title: a.title.clone(), tint }, |d, _, _, cx| cx.new(|_| d.clone())))
+        .when(!closed && !moodle, |c| c.on_drag(DraggedCard { id: a.id.clone(), title: a.title.clone(), tint }, |d, _, _, cx| cx.new(|_| d.clone())))
         .child(edge_bar(tint.opacity(if closed { 0.35 } else { 1. })))
         .child(
             div()

@@ -87,7 +87,7 @@ fn commands(cx: &App) -> Vec<Command> {
                 let status = if closed { None } else { Some(target) };
                 act(cx, |l| l.set_status(status, &toggle, true));
             })));
-            if !a.is_manual() {
+            if !a.is_manual() && !l.is_moodle(&a.id) {
                 let move_id = id.clone();
                 add(&current, trf("%@: %@", &[&a.title, &tr("Termin verschieben…")]), "calendar-clock", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.reschedule_id = Some(move_id.clone())))));
             }
@@ -131,6 +131,22 @@ fn commands(cx: &App) -> Vec<Command> {
             add(&moodle, tr("Neue Moodle-Dateien in die Inbox laden"), "inbox", None, on_page(|p, cx| p.set_place(false, cx)));
             add(&moodle, tr("Neue Moodle-Dateien gleich in die Ordner der Module laden"), "folder-input", None, on_page(|p, cx| p.set_place(true, cx)));
             add(&moodle, tr("Bei Moodle abmelden"), "log-out", None, on_page(super::moodle_page::MoodlePage::sign_out));
+            if super::moodle_tasks::enabled() {
+                add(&moodle, S::GoMoodleTasks.label(), "file-up", keys(S::GoMoodleTasks), Run::Action(Box::new(app::GoMoodleTasks)));
+                add(&moodle, S::GoMoodleNews.label(), "inbox", keys(S::GoMoodleNews), Run::Action(Box::new(app::GoMoodleNews)));
+                add(&moodle, trf("%@: %@", &[&tr("Neues aus Moodle"), &S::MarkAllRead.label()]), "check-check", keys(S::MarkAllRead), Run::Action(Box::new(app::MarkAllRead)));
+                if super::moodle_page::part_is(super::moodle_page::Part::Tasks, cx) {
+                    add(&moodle, S::SubmitAssignment.label(), "file-up", keys(S::SubmitAssignment), Run::Call(Rc::new(|cx| super::moodle_submit::with_view(cx, super::moodle_submit::SubmitView::ask_submit))));
+                    add(&moodle, S::SaveSubmissionDraft.label(), "save", keys(S::SaveSubmissionDraft), Run::Call(Rc::new(|cx| super::moodle_submit::with_view(cx, |v, _, cx| v.save_draft(cx)))));
+                    add(&moodle, S::AddSubmissionFiles.label(), "plus", keys(S::AddSubmissionFiles), Run::Call(Rc::new(|cx| super::moodle_submit::with_view(cx, |v, _, cx| v.choose(cx)))));
+                }
+                add(&moodle, tr("Moodle-Abgaben ausschalten"), "file-x", None, Run::Call(Rc::new(|cx| super::moodle_tasks::set_enabled(false, cx))));
+            } else {
+                add(&moodle, tr("Moodle-Abgaben einschalten"), "file-up", None, Run::Call(Rc::new(|cx| {
+                    super::moodle_tasks::set_enabled(true, cx);
+                    super::moodle_page::open_part(super::moodle_page::Part::Tasks, cx);
+                })));
+            }
         }
         add(&cards, tr("Neue Karte…"), "plus", None, Run::InWindow(super::cards_page::new_card));
         add(&cards, tr("Karten lernen"), "graduation-cap", None, Run::Call(Rc::new(|cx| {

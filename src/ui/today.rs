@@ -150,9 +150,12 @@ fn next_action(lib: &Library, t: &Theme) -> Stateful<Div> {
     let file_button = |a: &Assignment| {
         let id = a.id.clone();
         let has_files = !lib.evaluation(a).files.is_empty();
+        let moodle = lib.is_moodle(&a.id);
         (a.kind == Kind::Submission).then(|| {
             let button = Button::new("next-file").primary();
-            if has_files {
+            if moodle {
+                button.label(tr("Abgeben")).on_click(move |_, _, cx| super::upload::begin(&id, cx))
+            } else if has_files {
                 button.label(tr("Hochladen")).on_click(move |_, _, cx| super::upload::begin(&id, cx))
             } else {
                 button.label(tr("Datei ablegen…")).on_click(move |_, _, cx| super::platform::pick_files_for_filing(Some(id.clone()), cx))

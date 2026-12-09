@@ -19,6 +19,7 @@ use super::theme::{Theme, control, font, iconsize, radius, space, tint};
 use super::theme::moodle as metrics;
 use super::widgets::*;
 use crate::core::i18n::{tr, trf};
+use crate::core::shortcuts::ShortcutAction;
 use crate::core::library::{self, Library};
 use crate::core::moodle::account::{self, Account};
 use crate::core::moodle::record::{self, Got, Seen};
@@ -29,6 +30,35 @@ const DIRECT_FILES: usize = 50;
 const DIRECT_BYTES: u64 = 500_000_000;
 const CAP_OVER: usize = 8;
 const CAP_SHOW: usize = 5;
+
+/// The parts of the Moodle page once assignments are switched on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Files,
+    Tasks,
+    News,
+}
+
+impl Part {
+    fn key(self) -> &'static str {
+        match self {
+            Part::Files => "files",
+            Part::Tasks => "tasks",
+            Part::News => "news",
+        }
+    }
+
+    fn saved() -> Self {
+        if !super::moodle_tasks::enabled() {
+            return Part::Files;
+        }
+        match prefs::with(|p| p.moodle_part.clone()).as_str() {
+            "tasks" => Part::Tasks,
+            "news" => Part::News,
+            _ => Part::Files,
+        }
+    }
+}
 
 /// Where files of a course go when they are filed right away.
 #[derive(Clone)]
@@ -145,6 +175,10 @@ pub struct MoodlePage {
     done: usize,
     focus_field: bool,
     opened: i64,
+    part: Part,
+    courses_from: usize,
+    submit: Option<Entity<super::moodle_submit::SubmitView>>,
+    news: Option<Entity<super::moodle_news::NewsView>>,
     _subs: Vec<Subscription>,
 }
 
@@ -288,6 +322,19 @@ fn place_label(path: &Path, inbox: &[PathBuf]) -> String {
     }
 }
 
+/// Opens the Moodle page on one of its parts.
+pub fn open_part(part: Part, cx: &mut App) {
+    let part = if super::moodle_tasks::enabled() { part } else { Part::Files };
+    prefs::update(|p| p.moodle_part = part.key().into());
+    act(cx, |l| l.set_route(crate::core::library::Route::Moodle));
+    with_page(cx, |p, cx| p.show_part(part, cx));
+}
+
+/// Whether the Moodle page shows `part` right now.
+pub fn part_is(part: Part, cx: &App) -> bool {
+    PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)).is_some_and(|page| page.read(cx).part_shown() == part) && state::read(cx, |l| *l.route() == crate::core::library::Route::Moodle)
+}
+
 /// Runs `f` on the Moodle page, if it was opened; for palette commands.
 pub fn with_page(cx: &mut App, f: impl FnOnce(&mut MoodlePage, &mut Context<MoodlePage>)) {
     if let Some(page) = PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)) {
@@ -377,6 +424,10 @@ impl MoodlePage {
             done: 0,
             focus_field: false,
             opened: chrono::Utc::now().timestamp(),
+            part: Part::saved(),
+            courses_from: 0,
+            submit: None,
+            news: None,
             _subs: subs,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
@@ -385,9 +436,61 @@ impl MoodlePage {
         page
     }
 
+    /// Shows one part of the page: files, assignments or news.
+    pub fn show_part(&mut self, part: Part, cx: &mut Context<Self>) {
+        let part = if super::moodle_tasks::enabled() { part } else { Part::Files };
+        if part != Part::Files {
+            super::moodle_tasks::freshen(cx);
+        }
+        prefs::update(|p| p.moodle_part = part.key().into());
+        self.part = part;
+        self.focus_field = true;
+        cx.notify();
+    }
+
+    fn courses(&self) -> Arc<HashMap<i64, String>> {
+        Arc::new(self.listing.as_ref().map(|l| l.courses.iter().map(|c| (c.id, c.name.clone())).collect()).unwrap_or_default())
+    }
+
+    fn submit_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<super::moodle_submit::SubmitView> {
+        let from = self.listing.as_ref().map_or(0, |l| Arc::as_ptr(l) as usize);
+        if let Some(v) = self.submit.clone() {
+            if from != self.courses_from {
+                self.courses_from = from;
+                let courses = self.courses();
+                v.update(cx, |v, cx| v.set_courses(courses, cx));
+            }
+            return v;
+        }
+        self.courses_from = from;
+        let courses = self.courses();
+        let v = cx.new(|cx| super::moodle_submit::SubmitView::new(courses, window, cx));
+        self.submit = Some(v.clone());
+        v
+    }
+
+    fn news_view(&mut self, cx: &mut Context<Self>) -> Entity<super::moodle_news::NewsView> {
+        if let Some(v) = &self.news {
+            return v.clone();
+        }
+        let v = cx.new(super::moodle_news::NewsView::new);
+        self.news = Some(v.clone());
+        v
+    }
+
+    fn part_shown(&self) -> Part {
+        if super::moodle_tasks::enabled() { self.part } else { Part::Files }
+    }
+
     /// Takes the keyboard, so the keys of the page work right away.
     pub fn take_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.account.is_some() {
+        if self.account.is_some() && self.part_shown() == Part::Tasks {
+            let v = self.submit_view(window, cx);
+            v.update(cx, |v, cx| v.focus(window, cx));
+        } else if self.account.is_some() && self.part_shown() == Part::News {
+            let v = self.news_view(cx);
+            v.update(cx, |v, cx| v.focus(window, cx));
+        } else if self.account.is_some() {
             window.focus(&self.focus, cx);
         } else {
             let s = &self.setup;
@@ -659,6 +762,7 @@ impl MoodlePage {
                         p.update_targets(cx);
                         p.rebuild();
                         p.start(cx);
+                        super::moodle_tasks::check(true, cx);
                     }
                     Err(e) => {
                         p.setup.rejected |= matches!(e, Error::WrongLogin | Error::KeyInvalid | Error::Blocked);
@@ -684,6 +788,9 @@ impl MoodlePage {
         self.account = None;
         self.listing = None;
         self.problem = None;
+        self.submit = None;
+        self.news = None;
+        super::moodle_tasks::signed_out(cx);
         self.failed.clear();
         self.confirm = None;
         self.marked.clear();
@@ -994,7 +1101,7 @@ impl MoodlePage {
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.contains_focused(window, cx) || self.account.is_none() {
+        if !self.focus.contains_focused(window, cx) || self.account.is_none() || self.part_shown() != Part::Files {
             return;
         }
         let key = e.keystroke.key.as_str();
@@ -1206,8 +1313,16 @@ impl MoodlePage {
                 .item(PopupMenuItem::new(tr("Aktualisieren")).icon(menu_icon("refresh-cw")).disabled(busy).on_click(move |_, _, cx| a.update(cx, Self::refresh)))
                 .item(PopupMenuItem::new(tr("In Moodle öffnen")).icon(menu_icon("globe")).on_click(move |_, _, cx| b.read(cx).open_in_browser(None)))
                 .separator();
+            let d = c.clone();
+            let on = super::moodle_tasks::enabled();
+            let menu = menu.item(PopupMenuItem::new(if on { tr("Abgaben ausschalten") } else { tr("Abgaben einschalten") }).icon(menu_icon("file-up")).on_click(move |_, _, cx| d.update(cx, |p, cx| p.set_tasks(!on, cx)))).separator();
             Self::access_menu(menu, &c).item(PopupMenuItem::new(tr("Abmelden")).icon(menu_icon("log-out")).on_click(move |_, _, cx| c.update(cx, Self::sign_out)))
         });
+        if self.part_shown() != Part::Files {
+            let title = div().flex_1().min_w_0().text_size(px(font::TITLE)).font_weight(FontWeight::BOLD).child(tr("Moodle"));
+            let row = div().flex().items_center().gap(px(space::S)).child(title).child(self.segments(t, cx)).child(menu);
+            return div().flex_none().px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row).into_any_element();
+        }
         let line = |d: Div| d.flex().flex_wrap().items_center().gap_x(px(space::XS)).min_h(px(control::S)).text_size(px(font::CALLOUT)).text_color(t.secondary);
         let goes = |n: usize| if n == 1 { tr("kommt in") } else { tr("kommen in") };
         let problem = self.problem.as_ref().filter(|e| !e.needs_login() && !matches!(e, Error::Blocked) && self.listing.is_some());
@@ -1296,8 +1411,56 @@ impl MoodlePage {
             None => subline,
         };
         let title = div().flex_1().min_w_0().text_size(px(font::TITLE)).font_weight(FontWeight::BOLD).child(tr("Moodle"));
-        let row = div().flex().items_center().gap(px(space::S)).child(title).children(actions).child(menu);
+        let segments = super::moodle_tasks::enabled().then(|| self.segments(t, cx));
+        let row = div().flex().items_center().gap(px(space::S)).child(title).children(actions).children(segments).child(menu);
         div().flex_none().flex().flex_col().gap(px(space::XS)).px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row).child(subline).into_any_element()
+    }
+
+    fn set_tasks(&mut self, on: bool, cx: &mut Context<Self>) {
+        super::moodle_tasks::set_enabled(on, cx);
+        self.show_part(if on { Part::Tasks } else { Part::Files }, cx);
+    }
+
+    fn segments(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let at = match self.part_shown() {
+            Part::Files => 0.,
+            Part::Tasks => 1.,
+            Part::News => 2.,
+        };
+        let unread = super::moodle_tasks::unread(cx);
+        let button = |id: &'static str, label: String, key: ShortcutAction, part: Part, badge: usize, cx: &mut Context<Self>| {
+            let on = self.part_shown() == part;
+            div()
+                .id(id)
+                .w(px(metrics::SEGMENT))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(space::XS))
+                .rounded(px(radius::INNER))
+                .soft(t.ink.opacity(0.05), radius::INNER)
+                .cursor_pointer()
+                .key_nav()
+                .tooltip(tip(format!("{label}{}", key.hint())))
+                .on_click(cx.listener(move |p, _, _, cx| p.show_part(part, cx)))
+                .child(div().text_size(px(font::CAPTION)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(if on { t.primary } else { t.secondary }).child(label))
+                .when(badge > 0, |d| d.child(div().px(px(space::XS)).min_w(px(iconsize::S)).h(px(iconsize::S)).flex().items_center().justify_center().rounded_full().bg(t.accent).text_size(px(font::CAPTION2)).font_weight(FontWeight::SEMIBOLD).text_color(t.on_accent).child(if badge > 99 { "99+".to_string() } else { badge.to_string() })))
+        };
+        div()
+            .id("moodle-parts")
+            .relative()
+            .flex()
+            .flex_none()
+            .h(px(control::M))
+            .p(px(space::XXS))
+            .rounded(px(radius::CONTROL))
+            .bg(t.ink.opacity(0.06))
+            .child(div().absolute().top(px(space::XXS)).bottom(px(space::XXS)).left(px(space::XXS + at * metrics::SEGMENT)).w(px(metrics::SEGMENT)).rounded(px(radius::INNER)).bg(t.content).shadow_sm())
+            .child(button("moodle-part-files", tr("Dateien"), ShortcutAction::GoMoodle, Part::Files, 0, cx))
+            .child(button("moodle-part-tasks", tr("Abgaben"), ShortcutAction::GoMoodleTasks, Part::Tasks, 0, cx))
+            .child(button("moodle-part-news", tr("Neues"), ShortcutAction::GoMoodleNews, Part::News, unread, cx))
+            .into_any_element()
     }
 
     fn footer(&self, t: &Theme, empty: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -1671,6 +1834,45 @@ impl MoodlePage {
                 }),
             ));
         }
+        if !super::moodle_tasks::enabled() && !prefs::with(|p| p.moodle_offer_closed) {
+            notes.push(
+                div()
+                    .flex_none()
+                    .mx(px(space::XL))
+                    .mb(px(space::S))
+                    .px(px(space::M))
+                    .py(px(space::S))
+                    .rounded(px(radius::CONTROL))
+                    .bg(t.ink.opacity(0.04))
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S))
+                    .text_size(px(font::CALLOUT))
+                    .child(icon("file-up", iconsize::S, t.secondary))
+                    .child(div().flex_1().min_w_0().text_color(t.secondary).child(tr("Abgaben direkt hier abgeben?")))
+                    .child(link_button("moodle-offer", tr("Einschalten"), t).on_click(cx.listener(|p, _, _, cx| p.set_tasks(true, cx))))
+                    .child(
+                        div()
+                            .id("moodle-offer-x")
+                            .flex_none()
+                            .size(px(control::S))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(radius::INNER))
+                            .soft(t.ink.opacity(tint::HOVER), radius::INNER)
+                            .cursor_pointer()
+                            .key_nav()
+                            .tooltip(tip(tr("Nicht mehr anbieten")))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                prefs::update(|p| p.moodle_offer_closed = true);
+                                cx.notify();
+                            }))
+                            .child(icon("x", iconsize::S, t.secondary)),
+                    )
+                    .into_any_element(),
+            );
+        }
         if !listing.missed.is_empty() {
             notes.push(div().px(px(space::XL)).pb(px(space::S)).child(caption(trf("%@ Kurse ließen sich gerade nicht lesen.", &[&listing.missed.len().to_string()]), t)).into_any_element());
         }
@@ -1759,10 +1961,13 @@ impl Render for MoodlePage {
         let content: AnyElement = if self.account.is_none() {
             self.setup_card(&t, window, cx)
         } else {
-            let screen = self.state_screen(&t, cx);
+            let part = self.part_shown();
+            let screen = if part == Part::Files { self.state_screen(&t, cx) } else { None };
             let header = self.header(&t, screen.is_some(), cx);
             let page = div().size_full().flex().flex_col().child(header).child(div().h(px(1.)).flex_none().bg(t.separator));
             match screen {
+                _ if part == Part::Tasks => page.child(div().flex_1().min_h_0().child(self.submit_view(window, cx))).into_any_element(),
+                _ if part == Part::News => page.child(div().flex_1().min_h_0().child(self.news_view(cx))).into_any_element(),
                 Some(screen) => page.child(screen).into_any_element(),
                 None => {
                     let (body, empty) = self.body(&t, cx);

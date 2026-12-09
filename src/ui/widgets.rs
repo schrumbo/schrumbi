@@ -205,6 +205,11 @@ pub fn status_toggle(a: &Assignment, lib: &Library, size: f32, t: &Theme) -> Sta
         })
 }
 
+/// The small cloud beside a deadline that comes from Moodle.
+pub fn moodle_mark(id: &str, t: &Theme) -> Stateful<Div> {
+    div().id(SharedString::from(format!("moodle-mark-{id}"))).flex_none().flex().items_center().tooltip(tip(tr("Aus Moodle"))).child(icon("cloud", iconsize::XS, t.tertiary))
+}
+
 /// The status actions offered in context menus and the inspector's "…" menu.
 pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
     let lib = state::lib(cx);
@@ -217,7 +222,11 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
         let id = id.to_string();
         Box::new(move |cx: &mut App| act(cx, |l| l.set_status(s, &id, true))) as Box<dyn Fn(&mut App)>
     };
-    if a.upload && !e.status.is_closed() {
+    let moodle = l.is_moodle(id);
+    if moodle {
+        let id2 = id.to_string();
+        menu = menu.item(item(tr("Abgeben…"), "file-up", Box::new(move |cx| super::upload::begin(&id2, cx)))).separator();
+    } else if a.upload && !e.status.is_closed() {
         let id2 = id.to_string();
         menu = menu.item(item(tr("Hochladen…"), "file-up", Box::new(move |cx| super::upload::begin(&id2, cx)))).separator();
     }
@@ -230,7 +239,7 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
         menu = menu.separator().item(item(tr("Automatisch erkennen"), "undo-2", set(None)));
     }
     menu = menu.separator();
-    if !a.is_manual() {
+    if !a.is_manual() && !moodle {
         let id2 = id.to_string();
         menu = menu.item(item(tr("Termin verschieben…"), "calendar-clock", Box::new(move |cx| act(cx, |l| l.reschedule_id = Some(id2.clone())))));
     }
@@ -245,7 +254,7 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
             menu = menu.item(rename);
         }
     }
-    if l.manual_for(&a).is_some() {
+    if l.manual_for(&a).is_some() && !moodle {
         let id2 = id.to_string();
         menu = menu.separator().item(item(tr("Löschen"), "trash-2", Box::new(move |cx| act(cx, |l| l.remove_manual(&id2)))));
     }
@@ -545,6 +554,7 @@ pub fn assignment_row_with(lib: &Library, a: &Assignment, show_module: bool, sho
     }
     let tracks = a.tracks_files();
     let selected = lib.is_selected(&a.id);
+    let moodle = lib.is_moodle(&a.id).then(|| moodle_mark(&a.id, t));
     div()
         .id(SharedString::from(format!("row-{}", a.id)))
         .relative()
@@ -577,6 +587,7 @@ pub fn assignment_row_with(lib: &Library, a: &Assignment, show_module: bool, sho
                         .gap(px(space::S))
                         .when(a.kind != Kind::Submission, |d| d.child(icon(a.kind.icon(), iconsize::XS, t.secondary)))
                         .child(if e.status == Status::Skipped { title.line_through() } else { title })
+                        .children(moodle)
                         .when(a.optional && !e.status.is_closed(), |d| d.child(div().px(px(space::XS)).py(px(space::XXS)).rounded_full().bg(t.ink.opacity(0.08)).text_size(px(font::CAPTION2)).text_color(t.secondary).child(tr("optional")))),
                 )
                 .child(meta),

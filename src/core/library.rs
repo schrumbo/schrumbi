@@ -402,6 +402,10 @@ pub struct Library {
     pub search_query: String,
     pub module_query: String,
     pub upload_assignment_id: Option<String>,
+    /// The last look at Moodle's assignments, while the user has them switched on.
+    moodle: Option<Arc<crate::core::moodle::assign::Snapshot>>,
+    /// Planner ids of deadlines that are Moodle assignments, to their task id.
+    moodle_owned: HashMap<String, i64>,
     pub last_error: Option<String>,
     pub toast: Option<Toast>,
     pub config_broken: bool,
@@ -590,6 +594,8 @@ impl Library {
             search_query: String::new(),
             module_query: String::new(),
             upload_assignment_id: None,
+            moodle: None,
+            moodle_owned: HashMap::new(),
             last_error: None,
             toast: None,
             config_broken: false,
@@ -1802,7 +1808,9 @@ impl Library {
         day::set_time_zone(&config.time_zone);
         self.now = Local::now();
         self.is_vault = root.join(".obsidian").is_dir() || self.external_vault().is_some();
-        let fresh = schedule::assignments(&config, &self.state, &root);
+        let mut fresh = schedule::assignments(&config, &self.state, &root);
+        let semester = config.current_semester(self.now).map(|s| s.id.clone());
+        self.moodle_owned = self.moodle.as_ref().map(|s| crate::core::moodle::plan::merge(&mut fresh, s, &config, &self.state.manual, &root, semester.as_deref())).unwrap_or_default();
         if fresh != self.assignments {
             self.assignments = fresh;
         }
@@ -1817,6 +1825,13 @@ impl Library {
     pub fn reevaluate(&mut self) {
         let Some(config) = self.config.as_ref() else { return };
         self.evaluations = scanner::evaluate(&self.assignments, &self.listings, config, &self.state, self.now, self.root.as_deref(), &self.gone_links);
+        if let Some(snapshot) = &self.moodle {
+            for (id, task) in &self.moodle_owned {
+                if let (Some(e), Some(task)) = (self.evaluations.get_mut(id), snapshot.task(*task)) {
+                    crate::core::moodle::plan::overlay(e, task, snapshot, self.now.timestamp());
+                }
+            }
+        }
         let mut actions: Vec<Assignment> = self.assignments.iter().filter(|a| self.needs_action(a)).cloned().collect();
         actions.sort_by(|a, b| b.due.cmp(&a.due));
         self.action_items = actions;
@@ -2120,6 +2135,35 @@ impl Library {
 
     pub fn module_by_id(&self, id: &str) -> Option<&Module> {
         self.config.as_ref()?.module(id)
+    }
+
+    /// Shows Moodle's assignments among the deadlines, or takes them away with `None`.
+    pub fn set_moodle(&mut self, snapshot: Option<Arc<crate::core::moodle::assign::Snapshot>>) {
+        if self.moodle.as_ref().map(Arc::as_ptr) == snapshot.as_ref().map(Arc::as_ptr) {
+            return;
+        }
+        self.moodle = snapshot;
+        self.refresh();
+    }
+
+    /// The Moodle assignment behind a deadline, when it is one.
+    pub fn moodle_task(&self, id: &str) -> Option<&crate::core::moodle::assign::Task> {
+        self.moodle.as_ref()?.task(*self.moodle_owned.get(id)?)
+    }
+
+    /// How many pieces of news from Moodle are unread.
+    pub fn moodle_unread(&self) -> usize {
+        self.moodle.as_ref().map_or(0, |s| s.unread())
+    }
+
+    /// Whether the deadline comes from a Moodle assignment, so it is handed in there and cannot be moved here.
+    pub fn is_moodle(&self, id: &str) -> bool {
+        self.moodle_owned.contains_key(id)
+    }
+
+    /// The deadline that stands for a Moodle assignment in the planner.
+    pub fn deadline_for_task(&self, task: i64) -> Option<&str> {
+        self.moodle_owned.iter().find(|(_, t)| **t == task).map(|(id, _)| id.as_str())
     }
 
     pub fn assignment(&self, id: &str) -> Option<&Assignment> {

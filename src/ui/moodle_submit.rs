@@ -1,0 +1,1640 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use chrono::{Local, TimeZone};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::prelude::*;
+use gpui_kit::*;
+
+use super::browser::DraggedFile;
+use super::motion::{Soft, spinner};
+use super::moodle_tasks;
+use super::quick::Dismissed;
+use super::state::{self, act};
+use super::theme::{Theme, control, font, iconsize, moodle as metrics, radius, space, tint};
+use super::widgets::*;
+use crate::core::day;
+use crate::core::shortcuts::ShortcutAction;
+use crate::core::i18n::{tr, trf};
+use crate::core::model::{Kind, Status};
+use crate::core::moodle::account;
+use crate::core::moodle::assign::{self, Comment, Draft, Misfit, Phase, Pick, Snapshot, Stage, SubFile, Task};
+use crate::core::moodle::{Client, Error, Site};
+
+const SUGGESTED: usize = 3;
+const NAMED: usize = 5;
+
+/// A file of a submission dragged to another place in the list.
+#[derive(Clone)]
+struct DraggedPick {
+    task: i64,
+    index: usize,
+    name: String,
+}
+
+impl Render for DraggedPick {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::get(cx);
+        div().flex().items_center().gap(px(space::S)).px(px(space::S)).py(px(space::XS)).rounded(px(radius::INNER)).bg(t.material).text_color(t.primary).shadow_md().child(file_icon(Path::new(&self.name), iconsize::M)).child(self.name.clone())
+    }
+}
+
+/// An upload running for one assignment.
+struct Sending {
+    task: i64,
+    cancel: Arc<AtomicBool>,
+    file: Arc<AtomicUsize>,
+    sent: Arc<AtomicU64>,
+    sizes: Vec<u64>,
+    finishing: bool,
+}
+
+#[derive(Clone, PartialEq)]
+enum Problem {
+    Save(String),
+    Cancelled,
+    Other(String),
+}
+
+/// One row of the list, worked out from the last look.
+#[derive(Clone)]
+struct Item {
+    id: i64,
+    phase: Phase,
+    late: bool,
+    due: i64,
+    group: Group,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Week,
+    Later,
+    Done,
+}
+
+/// The assignments of the user's courses and handing them in: list on the left, the chosen one on the right.
+pub struct SubmitView {
+    focus: FocusHandle,
+    selected: Option<i64>,
+    detail: bool,
+    done_open: bool,
+    statement_open: bool,
+    editing: HashSet<i64>,
+    text: Entity<TextareaState>,
+    text_for: Option<i64>,
+    text_open: HashSet<i64>,
+    comment: Entity<TextareaState>,
+    pending_text: Option<String>,
+    clear_comment: bool,
+    sending: Option<Sending>,
+    busy: Option<(i64, &'static str)>,
+    problem: Option<(i64, Problem)>,
+    loaded: HashMap<String, PathBuf>,
+    suggestions: Option<(i64, u64, Arc<Vec<PathBuf>>)>,
+    courses: Arc<HashMap<i64, String>>,
+    wants_focus: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl EventEmitter<Dismissed> for SubmitView {}
+
+thread_local! {
+    static VIEW: std::cell::RefCell<Option<WeakEntity<SubmitView>>> = const { std::cell::RefCell::new(None) };
+    static WANTED: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` on the assignments view, if it exists.
+pub fn with_view(cx: &mut App, f: impl FnOnce(&mut SubmitView, &mut Window, &mut Context<SubmitView>)) {
+    let Some(view) = VIEW.with(|v| v.borrow().as_ref().and_then(WeakEntity::upgrade)) else { return };
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else { return };
+    let _ = window.update(cx, |_, window, cx| view.update(cx, |v, cx| f(v, window, cx)));
+}
+
+/// Opens the Moodle page on one assignment, e.g. from "Abgeben" on a deadline.
+pub fn show_task(task: i64, cx: &mut App) {
+    WANTED.with(|w| w.set(Some(task)));
+    super::moodle_page::open_part(super::moodle_page::Part::Tasks, cx);
+    with_view(cx, |v, _, cx| v.take_wanted(cx));
+}
+
+fn ts(at: i64) -> Option<chrono::DateTime<Local>> {
+    (at > 0).then(|| Local.timestamp_opt(at, 0).single()).flatten()
+}
+
+fn when(at: i64) -> String {
+    ts(at).map(|t| day::due(t, Local::now())).unwrap_or_default()
+}
+
+fn size_label(bytes: u64) -> String {
+    let b = bytes as f64;
+    let label = match b {
+        b if b < 1e3 => format!("{b} B"),
+        b if b < 1e6 => format!("{:.0} KB", b / 1e3),
+        b if b < 1e9 => format!("{:.1} MB", b / 1e6),
+        b => format!("{:.1} GB", b / 1e9),
+    };
+    if crate::core::i18n::lang() == crate::core::i18n::Lang::De { label.replace('.', ",") } else { label }
+}
+
+fn limits(task: &Task) -> Option<String> {
+    let rules = task.files.as_ref().filter(|r| r.max_count > 0)?;
+    let mut parts = vec![if rules.max_count == 1 { tr("Eine Datei") } else { trf("Bis zu %@ Dateien", &[&rules.max_count.to_string()]) }];
+    if !rules.types.is_empty() && !rules.unknown_types {
+        let mut names: Vec<String> = rules.types.iter().map(|t| t.trim_start_matches('.').to_uppercase()).collect();
+        names.dedup();
+        if names.len() > 4 {
+            names.truncate(4);
+            names.push("…".into());
+        }
+        parts.push(names.join(", "));
+    }
+    if rules.max_bytes > 0 {
+        parts.push(trf("je %@", &[&size_label(rules.max_bytes)]));
+    }
+    Some(parts.join(" · "))
+}
+
+fn remote_picks(status: Option<&assign::Status>) -> Vec<Pick> {
+    status.map(|s| s.files.iter().cloned().map(Pick::Remote).collect()).unwrap_or_default()
+}
+
+fn status_of(phase: Phase) -> Status {
+    match phase {
+        Phase::Draft => Status::InProgress,
+        Phase::Submitted => Status::Uploaded,
+        Phase::Graded => Status::Done,
+        Phase::Closed => Status::Skipped,
+        _ => Status::Open,
+    }
+}
+
+fn phase_word(phase: Phase, late: bool) -> Option<String> {
+    match phase {
+        _ if late => Some(tr("Noch möglich")),
+        Phase::Draft => Some(tr("Entwurf")),
+        Phase::Submitted => Some(tr("Abgegeben")),
+        Phase::Graded => Some(tr("Bewertet")),
+        Phase::Closed => Some(tr("Geschlossen")),
+        Phase::NotYet => Some(tr("Noch nicht offen")),
+        Phase::Offline => Some(tr("Ohne Abgabe")),
+        Phase::Open => None,
+    }
+}
+
+fn client() -> Result<Client, Error> {
+    let account = account::load().ok_or(Error::KeyInvalid)?;
+    let site = Site::parse(&account.site).map_err(|_| Error::Address)?;
+    Ok(Client::new(site, account.token))
+}
+
+fn items(snapshot: &Snapshot, now: i64) -> Vec<Item> {
+    let week = now + 7 * 86400;
+    let mut out: Vec<Item> = snapshot
+        .tasks
+        .iter()
+        .map(|t| {
+            let status = snapshot.status.get(&t.id);
+            let phase = t.phase(status, now);
+            let late = t.late(status, now);
+            let due = t.due_for(status);
+            let finished = matches!(phase, Phase::Submitted | Phase::Graded | Phase::Closed) || (phase == Phase::Offline && due > 0 && due < now);
+            let group = if finished {
+                Group::Done
+            } else if late || (due > 0 && due <= week) {
+                Group::Week
+            } else {
+                Group::Later
+            };
+            Item { id: t.id, phase, late, due, group }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        let key = |i: &Item| (i.group, if i.group == Group::Done { -i.due } else if i.due == 0 { i64::MAX } else { i.due });
+        key(a).cmp(&key(b))
+    });
+    out
+}
+
+impl SubmitView {
+    pub fn new(courses: Arc<HashMap<i64, String>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let text = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Text schreiben …")).auto_grow(5, 16));
+        let comment = cx.new(|cx| TextareaState::new(window, cx).placeholder(tr("Kommentar schreiben …")).auto_grow(1, 6).submit_on_enter(true));
+        let subs = vec![
+            cx.subscribe(&text, |v: &mut Self, _, e: &InputEvent, cx| {
+                if matches!(e, InputEvent::Change) {
+                    v.text_changed(cx);
+                }
+            }),
+            cx.subscribe(&comment, |v: &mut Self, _, e: &InputEvent, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = e {
+                    v.send_comment(cx);
+                }
+            }),
+            cx.observe(&moodle_tasks::entity(cx), |v, _, cx| v.snapshot_changed(cx)),
+        ];
+        VIEW.with(|v| *v.borrow_mut() = Some(cx.weak_entity()));
+        let mut view = Self {
+            focus: cx.focus_handle(),
+            selected: None,
+            detail: false,
+            done_open: false,
+            statement_open: false,
+            editing: HashSet::new(),
+            text,
+            text_for: None,
+            text_open: HashSet::new(),
+            comment,
+            pending_text: None,
+            clear_comment: false,
+            sending: None,
+            busy: None,
+            problem: None,
+            loaded: HashMap::new(),
+            suggestions: None,
+            courses,
+            wants_focus: true,
+            _subs: subs,
+        };
+        view.take_wanted(cx);
+        moodle_tasks::freshen(cx);
+        view
+    }
+
+    pub fn set_courses(&mut self, courses: Arc<HashMap<i64, String>>, cx: &mut Context<Self>) {
+        self.courses = courses;
+        cx.notify();
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    fn take_wanted(&mut self, cx: &mut Context<Self>) {
+        if let Some(task) = WANTED.with(std::cell::Cell::take) {
+            self.select(Some(task), cx);
+            self.detail = true;
+            self.wants_focus = true;
+        }
+    }
+
+    fn snapshot(&self, cx: &App) -> Arc<Snapshot> {
+        moodle_tasks::read(cx, |t| t.snapshot.clone())
+    }
+
+    fn snapshot_changed(&mut self, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot(cx);
+        if self.selected.is_some_and(|id| snapshot.task(id).is_none()) {
+            self.selected = None;
+            self.detail = false;
+        }
+        if self.selected.is_none() {
+            let now = chrono::Utc::now().timestamp();
+            self.selected = items(&snapshot, now).first().filter(|i| i.group != Group::Done).map(|i| i.id);
+        }
+        self.load_text(cx);
+        cx.notify();
+    }
+
+    fn draft(&self, id: i64, cx: &App) -> Option<Draft> {
+        moodle_tasks::read(cx, |t| t.drafts.items.get(&id).filter(|d| d.touched).cloned())
+    }
+
+    /// What would be handed in: the user's own choice, else what Moodle has.
+    fn picks(&self, id: i64, cx: &App) -> (Vec<Pick>, String) {
+        match self.draft(id, cx) {
+            Some(d) => (d.picks, d.text),
+            None => {
+                let snapshot = self.snapshot(cx);
+                let status = snapshot.status.get(&id);
+                (remote_picks(status), status.map(|s| s.text.clone()).unwrap_or_default())
+            }
+        }
+    }
+
+    fn changed(&self, id: i64, cx: &App) -> bool {
+        let snapshot = self.snapshot(cx);
+        let status = snapshot.status.get(&id);
+        let (picks, text) = self.picks(id, cx);
+        picks != remote_picks(status) || text.trim() != status.map(|s| s.text.trim().to_string()).unwrap_or_default()
+    }
+
+    fn select(&mut self, id: Option<i64>, cx: &mut Context<Self>) {
+        if self.selected != id {
+            self.selected = id;
+            self.statement_open = false;
+            self.load_text(cx);
+            self.clear_comment = true;
+        }
+        cx.notify();
+    }
+
+    fn load_text(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        if self.text_for == Some(id) {
+            return;
+        }
+        self.text_for = Some(id);
+        let (_, text) = self.picks(id, cx);
+        self.pending_text = Some(text);
+    }
+
+    fn text_changed(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.text_for else { return };
+        let value = self.text.read(cx).value().to_string();
+        let (picks, text) = self.picks(id, cx);
+        if value == text {
+            return;
+        }
+        self.keep(id, picks, value, cx);
+    }
+
+    fn keep(&mut self, id: i64, picks: Vec<Pick>, text: String, cx: &mut Context<Self>) {
+        self.problem = None;
+        let at = chrono::Utc::now().timestamp();
+        moodle_tasks::keep_drafts(cx, |d| {
+            d.items.insert(id, Draft { picks, text, touched: true, at });
+        });
+        cx.notify();
+    }
+
+    fn set_picks(&mut self, id: i64, f: impl FnOnce(&mut Vec<Pick>), cx: &mut Context<Self>) {
+        let (mut picks, text) = self.picks(id, cx);
+        f(&mut picks);
+        self.editing.insert(id);
+        self.keep(id, picks, text, cx);
+    }
+
+    fn add(&mut self, id: i64, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.set_picks(
+            id,
+            |picks| {
+                for p in paths {
+                    if !picks.iter().any(|q| matches!(q, Pick::Local(o) if *o == p)) {
+                        picks.push(Pick::Local(p));
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Opens the file chooser for the chosen assignment.
+    pub fn choose(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.filter(|id| self.can_edit(*id, cx)) else { return };
+        let me = cx.weak_entity();
+        super::platform::pick(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(tr("Wählen").into()) }, cx, move |paths, cx| {
+            let _ = me.update(cx, |v, cx| v.add(id, paths, cx));
+        });
+    }
+
+    fn can_edit(&self, id: i64, cx: &App) -> bool {
+        let snapshot = self.snapshot(cx);
+        let Some(task) = snapshot.task(id) else { return false };
+        let status = snapshot.status.get(&id);
+        let now = chrono::Utc::now().timestamp();
+        let phase = task.phase(status, now);
+        let sending = self.sending.as_ref().is_some_and(|s| s.task == id);
+        !sending && match phase {
+            Phase::Open | Phase::Draft => true,
+            Phase::Submitted | Phase::Graded => self.editing.contains(&id) && status.is_some_and(|s| s.can_edit),
+            _ => false,
+        }
+    }
+
+    fn remove_pick(&mut self, id: i64, index: usize, cx: &mut Context<Self>) {
+        self.set_picks(
+            id,
+            |picks| {
+                if index < picks.len() {
+                    picks.remove(index);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn move_pick(&mut self, id: i64, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.set_picks(
+            id,
+            |picks| {
+                if from < picks.len() && to < picks.len() && from != to {
+                    let p = picks.remove(from);
+                    picks.insert(to, p);
+                }
+            },
+            cx,
+        );
+    }
+
+    fn discard(&mut self, id: i64, cx: &mut Context<Self>) {
+        moodle_tasks::keep_drafts(cx, |d| {
+            d.items.remove(&id);
+        });
+        self.editing.remove(&id);
+        self.problem = None;
+        self.text_for = None;
+        self.load_text(cx);
+        cx.notify();
+    }
+
+    /// Asks before handing in the chosen assignment, naming it, its files and the due date.
+    pub fn ask_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let snapshot = self.snapshot(cx);
+        let Some(task) = snapshot.task(id).cloned() else { return };
+        if !self.can_edit(id, cx) || moodle_tasks::read(cx, |t| t.problem.as_ref().is_some_and(|e| matches!(e, Error::Offline))) {
+            return;
+        }
+        let (picks, text) = self.picks(id, cx);
+        if !assign::check(&task, &picks, &text).is_empty() {
+            return;
+        }
+        let status = snapshot.status.get(&id).cloned();
+        let me = cx.weak_entity();
+        super::sheets::show_sheet(440., window, cx, move |_, _| Confirm { task, status, picks, accepted: false, then: Some(Box::new(move |accept, cx| {
+            let _ = me.update(cx, |v, cx| v.send(id, true, accept, cx));
+        })) });
+    }
+
+    /// Saves the chosen files as a draft in Moodle without handing them in.
+    pub fn save_draft(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let snapshot = self.snapshot(cx);
+        let Some(task) = snapshot.task(id) else { return };
+        let (picks, text) = self.picks(id, cx);
+        if !task.drafts || !self.can_edit(id, cx) || !self.changed(id, cx) || !assign::check(task, &picks, &text).is_empty() {
+            return;
+        }
+        self.send(id, false, false, cx);
+    }
+
+    fn send(&mut self, id: i64, hand_in: bool, accept: bool, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot(cx);
+        let Some(task) = snapshot.task(id).cloned() else { return };
+        if self.sending.is_some() {
+            return;
+        }
+        let (picks, text) = self.picks(id, cx);
+        let changed = self.changed(id, cx) || snapshot.status.get(&id).is_none_or(|s| s.stage == Stage::New);
+        let sizes: Vec<u64> = picks.iter().map(Pick::size).collect();
+        let (cancel, file, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
+        let (stop, at, bytes) = (cancel.clone(), file.clone(), sent.clone());
+        self.sending = Some(Sending { task: id, cancel, file, sent, sizes, finishing: false });
+        self.problem = None;
+        let user = snapshot.user;
+        let job = cx.background_spawn(async move {
+            let client = client()?;
+            let mut status = None;
+            if changed {
+                let progress = |i: usize, s: u64, _: u64| {
+                    at.store(i, Ordering::Relaxed);
+                    bytes.store(s, Ordering::Relaxed);
+                };
+                status = Some(client.save(&task, &picks, &text, &stop, &progress)?);
+            }
+            let saved = status.as_ref().is_some_and(|s| s.stage == Stage::Submitted);
+            if hand_in && !saved {
+                status = Some(client.submit(&task, accept)?);
+            }
+            let status = match status {
+                Some(s) => s,
+                None => client.status(task.id)?,
+            };
+            let comments = if task.comments && status.submission > 0 { client.comments(&task, status.submission, user).ok() } else { None };
+            Ok::<_, Error>((status, comments))
+        });
+        let ticker = cx.spawn(async move |v, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(120)).await;
+                if v.update(cx, |v, cx| {
+                    cx.notify();
+                    v.sending.is_some()
+                })
+                .ok()
+                    != Some(true)
+                {
+                    break;
+                }
+            }
+        });
+        cx.spawn(async move |v, cx| {
+            let result = job.await;
+            drop(ticker);
+            let _ = v.update(cx, |v, cx| v.sent(id, hand_in, result, cx));
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn sent(&mut self, id: i64, hand_in: bool, result: Result<(assign::Status, Option<Vec<Comment>>), Error>, cx: &mut Context<Self>) {
+        let cancelled = self.sending.take().is_some_and(|s| s.cancel.load(Ordering::Relaxed));
+        let name = self.snapshot(cx).task(id).map(|t| t.name.clone()).unwrap_or_default();
+        match result {
+            Ok((status, comments)) => {
+                let mut snapshot = (*self.snapshot(cx)).clone();
+                let waiting = status.waiting_for;
+                let submitted = status.stage == Stage::Submitted;
+                snapshot.status.insert(id, status);
+                if let Some(c) = comments {
+                    snapshot.comments.insert(id, c);
+                }
+                moodle_tasks::put(snapshot, cx);
+                moodle_tasks::keep_drafts(cx, |d| {
+                    d.items.remove(&id);
+                });
+                self.editing.remove(&id);
+                self.text_for = None;
+                self.load_text(cx);
+                let message = if hand_in && submitted {
+                    trf("„%@“ ist abgegeben · von Moodle bestätigt", &[&name])
+                } else if hand_in && waiting > 0 {
+                    trf("„%@“ ist abgegeben · Moodle wartet noch auf deine Gruppe", &[&name])
+                } else {
+                    trf("Entwurf von „%@“ liegt in Moodle", &[&name])
+                };
+                act(cx, |l| l.notify(message, "circle-check", None, None));
+            }
+            Err(_) if cancelled => self.problem = Some((id, Problem::Cancelled)),
+            Err(Error::Cancelled) => self.problem = Some((id, Problem::Cancelled)),
+            Err(e) => {
+                if e.needs_login() {
+                    moodle_tasks::check(false, cx);
+                }
+                self.problem = Some((id, if hand_in { Problem::Other(e.message()) } else { Problem::Save(e.message()) }));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = &self.sending {
+            s.cancel.store(true, Ordering::Relaxed);
+        }
+        cx.notify();
+    }
+
+    fn ask_remove(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot(cx);
+        let Some(task) = snapshot.task(id).cloned() else { return };
+        let submitted = snapshot.status.get(&id).is_some_and(|s| s.stage == Stage::Submitted);
+        let me = cx.weak_entity();
+        let (title, ok) = if submitted { (tr("Abgabe entfernen?"), tr("Abgabe entfernen")) } else { (tr("Entwurf entfernen?"), tr("Entwurf entfernen")) };
+        super::sheets::ask(window, cx, title, tr("Die Dateien in Moodle werden gelöscht. Deine Dateien hier bleiben."), ok, true, move |cx| {
+            let task = task.clone();
+            let _ = me.update(cx, |v, cx| v.remove(task, cx));
+        });
+    }
+
+    fn remove(&mut self, task: Task, cx: &mut Context<Self>) {
+        let id = task.id;
+        let user = self.snapshot(cx).user;
+        self.busy = Some((id, "remove"));
+        let job = cx.background_spawn(async move { client().and_then(|c| c.remove(&task, user)) });
+        cx.spawn(async move |v, cx| {
+            let result = job.await;
+            let _ = v.update(cx, |v, cx| {
+                v.busy = None;
+                match result {
+                    Ok(status) => {
+                        let mut snapshot = (*v.snapshot(cx)).clone();
+                        snapshot.status.insert(id, status);
+                        moodle_tasks::put(snapshot, cx);
+                        v.editing.remove(&id);
+                        act(cx, |l| l.notify(tr("In Moodle entfernt"), "trash-2", None, None));
+                    }
+                    Err(e) => v.problem = Some((id, Problem::Other(e.message()))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn send_comment(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected else { return };
+        let content = self.comment.read(cx).value().trim().to_string();
+        if content.is_empty() || self.busy.is_some() {
+            return;
+        }
+        let snapshot = self.snapshot(cx);
+        let Some(task) = snapshot.task(id).cloned() else { return };
+        let Some(submission) = snapshot.status.get(&id).map(|s| s.submission).filter(|s| *s > 0) else { return };
+        let user = snapshot.user;
+        self.busy = Some((id, "comment"));
+        let job = cx.background_spawn(async move { client().and_then(|c| c.add_comment(&task, submission, user, &content)) });
+        cx.spawn(async move |v, cx| {
+            let result = job.await;
+            let _ = v.update(cx, |v, cx| {
+                v.busy = None;
+                match result {
+                    Ok(thread) => {
+                        let mut snapshot = (*v.snapshot(cx)).clone();
+                        snapshot.comments.insert(id, thread);
+                        moodle_tasks::put(snapshot, cx);
+                        v.clear_comment = true;
+                    }
+                    Err(e) => v.problem = Some((id, Problem::Other(e.message()))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn feedback_folder(&self, task: &Task, cx: &App) -> Option<PathBuf> {
+        let lib = state::lib(cx).read(cx);
+        if let Some(a) = lib.deadline_for_task(task.id).and_then(|id| lib.assignment(id)) {
+            return Some(a.folder.clone());
+        }
+        lib.inbox_folder()
+    }
+
+    fn load_feedback(&mut self, task: &Task, file: SubFile, cx: &mut Context<Self>) {
+        let Some(folder) = self.feedback_folder(task, cx) else { return };
+        let url = file.url.clone();
+        self.busy = Some((task.id, "feedback"));
+        let job = cx.background_spawn(async move {
+            std::fs::create_dir_all(&folder).map_err(|e| Error::File(e.to_string()))?;
+            client().and_then(|c| c.download_feedback(&file, &folder, &AtomicBool::new(false)))
+        });
+        let id = task.id;
+        cx.spawn(async move |v, cx| {
+            let result = job.await;
+            let _ = v.update(cx, |v, cx| {
+                v.busy = None;
+                match result {
+                    Ok(path) => {
+                        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        let place = path.parent().and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        v.loaded.insert(url, path.clone());
+                        act(cx, |l| l.notify(trf("„%@“ liegt in %@", &[&name, &place]), "file-text", Some(tr("Öffnen")), Some(Box::new(move |l| l.open_file(&path)))));
+                        state::scan(cx);
+                    }
+                    Err(e) => v.problem = Some((id, Problem::Other(e.message()))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_remote(&mut self, id: i64, file: SubFile, cx: &mut Context<Self>) {
+        if let Some(path) = self.loaded.get(&file.url).filter(|p| p.exists()) {
+            crate::core::library::open_path(path);
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("schrumbi-moodle-{}", uuid::Uuid::new_v4().simple()));
+        let url = file.url.clone();
+        let job = cx.background_spawn(async move {
+            std::fs::create_dir_all(&dir).map_err(|e| Error::File(e.to_string()))?;
+            client().and_then(|c| c.fetch_temp(&file, &dir, &AtomicBool::new(false)))
+        });
+        cx.spawn(async move |v, cx| {
+            let result = job.await;
+            let _ = v.update(cx, |v, cx| {
+                match result {
+                    Ok(path) => {
+                        crate::core::library::open_path(&path);
+                        v.loaded.insert(url, path);
+                    }
+                    Err(e) => v.problem = Some((id, Problem::Other(e.message()))),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn take_grade(&mut self, task: &Task, grade: f64, cx: &mut Context<Self>) {
+        let id = task.id;
+        let name = task.name.clone();
+        act(cx, |l| {
+            let Some(module) = l.deadline_for_task(id).and_then(|a| l.assignment(a)).map(|a| a.module_id.clone()) else { return };
+            let Some(mut config) = l.config.clone() else { return };
+            let Some(m) = config.module_mut(&module) else { return };
+            m.grade = Some(grade);
+            l.apply_settings(trf("Note aus „%@“", &[&name]), config, None);
+        });
+        self.close_grade(id, cx);
+    }
+
+    fn close_grade(&mut self, id: i64, cx: &mut Context<Self>) {
+        moodle_tasks::keep_drafts(cx, |d| {
+            d.grades.insert(id);
+        });
+        cx.notify();
+    }
+
+    /// Moves to the next or previous assignment of the list.
+    pub fn step(&mut self, down: bool, cx: &mut Context<Self>) {
+        let snapshot = self.snapshot(cx);
+        let now = chrono::Utc::now().timestamp();
+        let shown: Vec<i64> = items(&snapshot, now).into_iter().filter(|i| i.group != Group::Done || self.done_open).map(|i| i.id).collect();
+        if shown.is_empty() {
+            return;
+        }
+        let at = self.selected.and_then(|id| shown.iter().position(|s| *s == id));
+        let next = match at {
+            Some(i) if down => (i + 1).min(shown.len() - 1),
+            Some(i) => i.saturating_sub(1),
+            None => 0,
+        };
+        self.select(Some(shown[next]), cx);
+    }
+
+    fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = super::sheets::typing(window);
+        let key = e.keystroke.key.as_str();
+        let m = &e.keystroke.modifiers;
+        let command = m.platform || m.control;
+        match key {
+            "down" | "up" if !typing && !command && !m.alt && !m.shift => self.step(key == "down", cx),
+            "enter" if !typing && !command && !m.shift => {
+                self.detail = true;
+                cx.notify();
+            }
+            "escape" if self.detail && !typing => {
+                self.detail = false;
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn list(&self, snapshot: &Snapshot, now: i64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let all = items(snapshot, now);
+        let places: HashMap<i64, (String, Option<Hsla>)> = {
+            let lib = state::lib(cx).read(cx);
+            all.iter()
+                .filter_map(|i| snapshot.task(i.id))
+                .map(|task| {
+                    let module = lib.deadline_for_task(task.id).and_then(|id| lib.assignment(id)).and_then(|a| lib.module(a));
+                    let place = match module {
+                        Some(m) => (if m.name.trim().is_empty() { m.code.clone() } else { m.name.clone() }, Some(t.palette(&m.color))),
+                        None => (self.courses.get(&task.course).cloned().unwrap_or_default(), None),
+                    };
+                    (task.id, place)
+                })
+                .collect()
+        };
+        let mut col = div().flex().flex_col().pb(px(space::XL));
+        let mut last: Option<Group> = None;
+        let done = all.iter().filter(|i| i.group == Group::Done).count();
+        for item in &all {
+            if last != Some(item.group) {
+                last = Some(item.group);
+                let label = match item.group {
+                    Group::Week => tr("Diese Woche"),
+                    Group::Later => tr("Später"),
+                    Group::Done => trf("Erledigt (%@)", &[&done.to_string()]),
+                };
+                let header = div().px(px(space::L)).pt(px(space::L)).pb(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(t.secondary).child(label);
+                if item.group == Group::Done {
+                    let open = self.done_open;
+                    col = col.child(
+                        div()
+                            .id("abgaben-done")
+                            .flex()
+                            .items_center()
+                            .gap(px(space::XS))
+                            .cursor_pointer()
+                            .key_nav()
+                            .soft(t.ink.opacity(0.04), 0.)
+                            .on_click(cx.listener(|v, _, _, cx| {
+                                v.done_open = !v.done_open;
+                                cx.notify();
+                            }))
+                            .child(header.flex_1())
+                            .child(div().pr(px(space::L)).pt(px(space::L)).child(super::motion::chevron("abgaben-done-chevron", open, t.secondary))),
+                    );
+                    if !open {
+                        break;
+                    }
+                } else {
+                    col = col.child(header);
+                }
+            }
+            let Some(task) = snapshot.task(item.id) else { continue };
+            let (place, color) = places.get(&task.id).cloned().unwrap_or_default();
+            col = col.child(self.row(task, item, place, color, snapshot, t, cx));
+        }
+        if all.is_empty() {
+            return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t)).into_any_element();
+        }
+        div().id("abgaben-list").size_full().overflow_y_scroll().child(col).into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn row(&self, task: &Task, item: &Item, place: String, color: Option<Hsla>, snapshot: &Snapshot, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = task.id;
+        let selected = self.selected == Some(id);
+        let status = snapshot.status.get(&id);
+        let tint_color = color.unwrap_or(t.secondary);
+        let glyph = status_glyph(status_of(item.phase), Kind::Submission, false, tint_color, iconsize::M, t);
+        let due = ts(item.due).map_or_else(|| tr("Ohne Frist"), |d| day::due(d, Local::now()));
+        let word = phase_word(item.phase, item.late);
+        let sending = self.sending.as_ref().is_some_and(|s| s.task == id);
+        let unread = snapshot.news.iter().any(|n| !n.read && n.task == id);
+        let meta = div()
+            .flex()
+            .items_center()
+            .gap(px(space::XS))
+            .min_w_0()
+            .text_size(px(font::CAPTION))
+            .text_color(t.secondary)
+            .when_some(color, |d, c| d.child(div().flex_none().size(px(space::S)).rounded_full().bg(c)))
+            .child(div().min_w_0().truncate().child(place))
+            .when(status.is_some_and(|s| s.extension > 0), |d| d.child("·").child(div().flex_none().child(tr("Verlängert"))))
+            .when(task.team, |d| d.child("·").child(div().flex_none().child(tr("Gruppe"))));
+        let right = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(space::XXS))
+            .text_size(px(font::CAPTION))
+            .child(div().text_color(if item.late { t.orange_text } else { t.secondary }).font_features(tabular()).child(due))
+            .children(word.map(|w| div().text_color(if item.late { t.orange_text } else { t.tertiary }).child(w)));
+        div()
+            .id(("abgabe", id as u64))
+            .mx(px(space::S))
+            .px(px(space::S))
+            .py(px(space::S))
+            .rounded(px(radius::CONTROL))
+            .when(selected, |d| d.bg(t.selection))
+            .soft(t.ink.opacity(0.05), radius::CONTROL)
+            .cursor_pointer()
+            .key_nav()
+            .on_click(cx.listener(move |v, _, window, cx| {
+                v.select(Some(id), cx);
+                v.detail = true;
+                window.focus(&v.focus, cx);
+            }))
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .child(div().flex_none().w(px(iconsize::M)).child(if sending { spinner(iconsize::S, t.accent).into_any_element() } else { glyph }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::XXS))
+                    .child(div().flex().items_center().gap(px(space::XS)).min_w_0().child(div().min_w_0().truncate().font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(task.name.clone())).when(unread, |d| d.child(div().flex_none().size(px(metrics::UNREAD)).rounded_full().bg(t.accent))))
+                    .child(meta),
+            )
+            .child(right)
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn detail(&mut self, snapshot: &Snapshot, id: i64, now: i64, narrow: bool, window: &mut Window, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(task) = snapshot.task(id).cloned() else { return div().into_any_element() };
+        let status = snapshot.status.get(&id).cloned();
+        let phase = task.phase(status.as_ref(), now);
+        let late = task.late(status.as_ref(), now);
+        let lib = state::lib(cx).read(cx);
+        let deadline = lib.deadline_for_task(id).and_then(|a| lib.assignment(a)).cloned();
+        let module = deadline.as_ref().and_then(|a| lib.module(a)).cloned();
+        let due = task.due_for(status.as_ref());
+        let offline = moodle_tasks::read(cx, |t| t.problem.as_ref().is_some_and(|e| matches!(e, Error::Offline | Error::Access(_))));
+        let me = cx.entity();
+        let site = Site::parse(&snapshot.site).ok();
+        let browser = site.as_ref().map(|s| s.url(&format!("/mod/assign/view.php?id={}", task.cmid)));
+
+        let mut head = div().flex().flex_col().gap(px(space::XS));
+        let back = narrow.then(|| link_button("abgabe-back", format!("‹ {}", tr("Abgaben")), t).text_size(px(font::CALLOUT)).on_click(cx.listener(|v, _, _, cx| {
+            v.detail = false;
+            cx.notify();
+        })));
+        let browser_for_menu = browser.clone();
+        let can_remove = status.as_ref().is_some_and(|s| s.can_edit && (s.stage == Stage::Submitted || !s.files.is_empty() || !s.text.trim().is_empty())) && !snapshot.lacks("mod_assign_remove_submission");
+        let submitted = status.as_ref().is_some_and(|s| s.stage == Stage::Submitted);
+        let more = Button::new("abgabe-more").ghost().small().icon(menu_icon("ellipsis")).tooltip(tr("Mehr")).dropdown_menu(move |menu: PopupMenu, _, _| {
+            let url = browser_for_menu.clone();
+            let mut menu = menu.item(PopupMenuItem::new(tr("In Moodle öffnen")).icon(menu_icon("globe")).on_click(move |_, _, _| {
+                if let Some(u) = &url {
+                    crate::core::library::open_path(u);
+                }
+            }));
+            if can_remove {
+                let me = me.clone();
+                menu = menu.separator().item(PopupMenuItem::new(if submitted { tr("Abgabe entfernen") } else { tr("Entwurf entfernen") }).icon(menu_icon("trash-2")).on_click(move |_, window, cx| me.update(cx, |v, cx| v.ask_remove(id, window, cx))));
+            }
+            menu
+        });
+        let title = div().flex().items_start().gap(px(space::S)).child(div().flex_1().min_w_0().text_size(px(font::TITLE2)).font_weight(FontWeight::BOLD).child(task.name.clone())).child(more);
+        let mut line = div().flex().flex_wrap().items_center().gap_x(px(space::XS)).text_size(px(font::CALLOUT)).text_color(t.secondary);
+        if let Some(m) = &module {
+            line = line.child(module_tag(if m.name.trim().is_empty() { &m.code } else { &m.name }, t.palette(&m.color))).child("·");
+        } else if let Some(c) = self.courses.get(&task.course) {
+            line = line.child(div().child(c.clone())).child("·");
+        }
+        line = line.child(div().text_color(if late { t.orange_text } else { t.secondary }).child(if due > 0 { trf("bis %@", &[&when(due)]) } else { tr("Ohne Frist") }));
+        if let Some(word) = phase_word(phase, late) {
+            line = line.child("·").child(div().child(word));
+        }
+        if let Some(s) = status.as_ref().filter(|s| s.extension > 0) {
+            line = line.child("·").child(div().child(trf("Verlängert bis %@", &[&when(s.extension)])));
+        }
+        head = head.children(back).child(title).child(line);
+        if !task.intro.trim().is_empty() || !task.attachments.is_empty() {
+            let open = self.statement_open;
+            head = head.child(
+                div()
+                    .id("abgabe-intro")
+                    .flex()
+                    .items_center()
+                    .gap(px(space::XS))
+                    .text_size(px(font::CALLOUT))
+                    .text_color(t.secondary)
+                    .rounded(px(radius::INNER))
+                    .soft(t.ink.opacity(0.05), radius::INNER)
+                    .cursor_pointer()
+                    .key_nav()
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.statement_open = !v.statement_open;
+                        cx.notify();
+                    }))
+                    .child(super::motion::chevron("abgabe-intro-chevron", open, t.secondary))
+                    .child(tr("Aufgabenstellung")),
+            );
+            if open {
+                let mut intro = div().pl(px(space::L)).flex().flex_col().gap(px(space::S)).text_size(px(font::CALLOUT)).child(div().child(task.intro.clone()));
+                for (i, f) in task.attachments.iter().enumerate() {
+                    let file = f.clone();
+                    intro = intro.child(file_line(("abgabe-att", i), &f.name, f.size, t).on_click(cx.listener(move |v, _, _, cx| v.open_remote(id, file.clone(), cx))));
+                }
+                head = head.child(intro);
+            }
+        }
+
+        let mut body = div().flex().flex_col().gap(px(space::L));
+        if offline {
+            body = body.child(quiet(t, "cloud-off", tr("Moodle ist gerade nicht erreichbar. Du siehst den Stand vom letzten Mal."), None));
+        }
+        if let Some((pid, problem)) = self.problem.clone().filter(|(p, _)| *p == id) {
+            let (text, retry) = match problem {
+                Problem::Cancelled => (tr("Das Hochladen ist abgebrochen. In Moodle hat sich nichts geändert."), true),
+                Problem::Save(e) | Problem::Other(e) => (e, false),
+            };
+            let action = retry.then(|| link_button("abgabe-retry", tr("Noch einmal"), t).on_click(cx.listener(move |v, _, window, cx| {
+                v.problem = None;
+                v.selected = Some(pid);
+                v.ask_submit(window, cx);
+            })).into_any_element());
+            body = body.child(quiet(t, "info", text, action));
+        }
+        if snapshot.lacks("mod_assign_save_submission") && matches!(phase, Phase::Open | Phase::Draft) {
+            body = body.child(quiet(
+                t,
+                "globe",
+                tr("Dein Moodle erlaubt das Abgeben nur im Browser."),
+                browser.clone().map(|u| link_button("abgabe-browser", tr("In Moodle öffnen"), t).on_click(move |_, _, _| crate::core::library::open_path(&u)).into_any_element()),
+            ));
+        }
+        let editable = self.can_edit(id, cx) && !snapshot.lacks("mod_assign_save_submission");
+        match phase {
+            Phase::Graded => {
+                body = body.child(self.feedback(&task, status.as_ref(), module.as_ref(), t, cx));
+                body = body.child(self.files_done(&task, status.as_ref(), t, cx));
+            }
+            Phase::Submitted if !editable => {
+                let at = status.as_ref().map_or(0, |s| s.modified);
+                let waiting = status.as_ref().map_or(0, |s| s.waiting_for);
+                let mut block = div().flex().flex_col().gap(px(space::XS)).child(section_title(tr("Abgegeben"))).child(caption(trf("%@ · von Moodle bestätigt", &[&when(at)]), t));
+                if waiting > 0 {
+                    block = block.child(caption(trf("Moodle wartet noch auf %@ aus deiner Gruppe.", &[&waiting.to_string()]), t));
+                }
+                body = body.child(block).child(self.files_done(&task, status.as_ref(), t, cx));
+                if status.as_ref().is_some_and(|s| s.can_edit) && !snapshot.lacks("mod_assign_save_submission") {
+                    body = body.child(div().child(Button::new("abgabe-change").small().label(tr("Abgabe ändern")).on_click(cx.listener(move |v, _, _, cx| {
+                        v.editing.insert(id);
+                        cx.notify();
+                    }))));
+                }
+                if status.as_ref().and_then(|s| s.feedback.as_ref()).is_some_and(|f| !f.text.is_empty() || !f.files.is_empty()) {
+                    body = body.child(self.feedback(&task, status.as_ref(), module.as_ref(), t, cx));
+                }
+            }
+            Phase::Closed => {
+                let cutoff = task.cutoff.max(status.as_ref().map_or(0, |s| s.extension));
+                let text = if cutoff > 0 { trf("Die Abgabe ist seit %@ geschlossen.", &[&when(cutoff)]) } else { tr("Die Abgabe ist geschlossen.") };
+                body = body.child(div().flex().flex_col().gap(px(space::S)).child(section_title(tr("Geschlossen"))).child(caption(text, t)).children(browser.map(|u| div().child(Button::new("abgabe-closed-browser").small().label(tr("In Moodle öffnen")).on_click(move |_, _, _| crate::core::library::open_path(&u))))));
+                if status.as_ref().is_some_and(|s| !s.files.is_empty()) {
+                    body = body.child(self.files_done(&task, status.as_ref(), t, cx));
+                }
+            }
+            Phase::NotYet => {
+                body = body.child(div().flex().flex_col().gap(px(space::S)).child(section_title(tr("Noch nicht offen"))).child(caption(trf("Abgeben geht ab %@.", &[&when(task.opens)]), t)));
+            }
+            Phase::Offline => {
+                body = body.child(div().flex().flex_col().gap(px(space::S)).child(section_title(tr("Ohne Abgabe in Moodle"))).child(caption(tr("Diese Aufgabe gibst du nicht über Moodle ab."), t)));
+            }
+            _ => {
+                if phase == Phase::Draft && !self.editing.contains(&id) && self.draft(id, cx).is_none() {
+                    body = body.child(div().flex().flex_col().gap(px(space::XXS)).child(section_title(tr("Entwurf in Moodle"))).child(caption(tr("Noch nicht abgegeben."), t)));
+                }
+                if status.as_ref().is_some_and(|s| s.waiting_for > 0) {
+                    body = body.child(caption(trf("Moodle wartet noch auf %@ aus deiner Gruppe.", &[&status.as_ref().map_or(0, |s| s.waiting_for).to_string()]), t));
+                }
+                body = body.child(self.editor(&task, status.as_ref(), deadline.as_ref().map(|a| a.id.clone()), editable, window, t, cx));
+            }
+        }
+        if task.comments && status.as_ref().is_some_and(|s| s.submission > 0) && !snapshot.lacks("core_comment_get_comments") {
+            body = body.child(self.comments(snapshot.comments.get(&id).map(Vec::as_slice).unwrap_or_default(), t, cx));
+        }
+
+        let footer = (matches!(phase, Phase::Open | Phase::Draft) || (phase == Phase::Submitted && editable)).then(|| self.footer(&task, status.as_ref(), editable, offline, t, cx));
+        let accent = t.accent;
+        let content = div()
+            .id("abgabe-detail")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(div().px(px(space::XL)).py(px(space::L)).flex().flex_col().gap(px(space::L)).child(head).child(body));
+        let drop = div()
+            .id("abgabe-drop")
+            .size_full()
+            .flex()
+            .flex_col()
+            .when(editable, |d| {
+                d.drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(accent.opacity(tint::DROP_ZONE)))
+                    .drag_over::<DraggedFile>(move |s, _, _, _| s.bg(accent.opacity(tint::DROP_ZONE)))
+                    .on_drop(cx.listener(move |v, paths: &ExternalPaths, _, cx| v.add(id, paths.paths().to_vec(), cx)))
+                    .on_drop(cx.listener(move |v, file: &DraggedFile, _, cx| v.add(id, vec![file.0.clone()], cx)))
+            })
+            .child(content)
+            .children(footer);
+        drop.into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn editor(&mut self, task: &Task, status: Option<&assign::Status>, deadline: Option<String>, editable: bool, _window: &mut Window, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = task.id;
+        let (picks, text) = self.picks(id, cx);
+        let misfits = assign::check(task, &picks, &text);
+        let sending = self.sending.as_ref().filter(|s| s.task == id);
+        let mut col = div().flex().flex_col().gap(px(space::M));
+        if task.takes_files() {
+            if picks.is_empty() {
+                let zone = div()
+                    .id("abgabe-zone")
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(space::S))
+                    .py(px(space::XL))
+                    .rounded(px(radius::CARD))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(t.separator)
+                    .child(icon("file-up", iconsize::L, t.secondary))
+                    .child(div().text_color(t.secondary).child(tr("Dateien hierher ziehen")))
+                    .child(Button::new("abgabe-choose").small().label(tr("Dateien wählen …")).tooltip(keyed(&tr("Dateien hinzufügen"), &key_of(ShortcutAction::AddSubmissionFiles))).disabled(!editable).on_click(cx.listener(|v, _, _, cx| v.choose(cx))));
+                col = col.child(zone);
+            } else {
+                let mut list = div().flex().flex_col().rounded(px(radius::CARD)).border_1().border_color(t.separator);
+                let total = picks.len();
+                for (i, pick) in picks.iter().enumerate() {
+                    let misfit = misfits.iter().find(|m| match m {
+                        Misfit::TooBig(n) | Misfit::WrongType(n) | Misfit::Missing(n) | Misfit::Same(n) | Misfit::Folder(n) => *n == pick.name(),
+                        _ => false,
+                    });
+                    let progress = sending.map(|s| {
+                        let at = s.file.load(Ordering::Relaxed);
+                        let size = s.sizes.get(i).copied().unwrap_or(0).max(1);
+                        if i < at { 1. } else if i == at { s.sent.load(Ordering::Relaxed) as f32 / size as f32 } else { 0. }
+                    });
+                    list = list.child(self.pick_row(id, i, total, pick, misfit, progress, editable, t, cx));
+                }
+                col = col.child(list);
+                if editable && task.files.as_ref().is_none_or(|r| r.max_count == 0 || picks.len() < r.max_count as usize) {
+                    col = col.child(div().child(link_button("abgabe-add", format!("+ {}", tr("Dateien hinzufügen")), t).text_size(px(font::CALLOUT)).tooltip(tip(keyed(&tr("Dateien hinzufügen"), &key_of(ShortcutAction::AddSubmissionFiles)))).on_click(cx.listener(|v, _, _, cx| v.choose(cx)))));
+                }
+            }
+            if editable {
+                let suggestions = self.suggested(task, deadline.as_deref(), &picks, cx);
+                if !suggestions.is_empty() {
+                    let mut box_ = div().flex().flex_col().gap(px(space::XXS)).child(caption(tr("Passt vielleicht"), t));
+                    for (i, path) in suggestions.iter().enumerate() {
+                        let p = path.clone();
+                        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        box_ = box_.child(
+                            div()
+                                .id(("abgabe-suggest", i))
+                                .flex()
+                                .items_center()
+                                .gap(px(space::S))
+                                .px(px(space::S))
+                                .py(px(space::XS))
+                                .rounded(px(radius::INNER))
+                                .soft(t.ink.opacity(0.05), radius::INNER)
+                                .cursor_pointer()
+                                .key_nav()
+                                .tooltip(tip(tr("Hinzufügen")))
+                                .on_click(cx.listener(move |v, _, _, cx| v.add(id, vec![p.clone()], cx)))
+                                .child(file_icon(path, iconsize::M))
+                                .child(div().flex_1().min_w_0().truncate().text_size(px(font::CALLOUT)).child(name))
+                                .child(icon("plus", iconsize::S, t.secondary)),
+                        );
+                    }
+                    col = col.child(box_);
+                }
+            }
+            if let Some(l) = limits(task) {
+                col = col.child(caption(l, t).text_color(t.tertiary));
+            }
+        }
+        if task.online_text {
+            let open = !task.takes_files() || !text.trim().is_empty() || self.text_open.contains(&id);
+            if open {
+                let words = text.split_whitespace().count();
+                let mut field = div().flex().flex_col().gap(px(space::XS)).child(Textarea::new(&self.text).disabled(!editable));
+                if task.word_limit > 0 {
+                    let over = words > task.word_limit as usize;
+                    field = field.child(caption(trf("%@ von %@ Wörtern", &[&words.to_string(), &task.word_limit.to_string()]), t).when(over, |d| d.text_color(t.orange_text)));
+                }
+                col = col.child(field);
+            } else if editable {
+                col = col.child(div().child(link_button("abgabe-text", tr("Text schreiben"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(move |v, _, window, cx| {
+                    v.text_open.insert(id);
+                    v.text.update(cx, |s, cx| s.focus(window, cx));
+                    cx.notify();
+                }))));
+            }
+        }
+        let _ = status;
+        col.into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pick_row(&self, id: i64, i: usize, total: usize, pick: &Pick, misfit: Option<&Misfit>, progress: Option<f32>, editable: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let name = pick.name();
+        let path: PathBuf = match pick {
+            Pick::Local(p) => p.clone(),
+            Pick::Remote(f) => PathBuf::from(&f.name),
+        };
+        let size = size_label(pick.size());
+        let remote = matches!(pick, Pick::Remote(_));
+        let accent = t.accent;
+        let me = cx.entity();
+        let open_pick = pick.clone();
+        let row = div()
+            .id(("abgabe-pick", i))
+            .group("pick")
+            .flex()
+            .items_center()
+            .gap(px(space::S))
+            .px(px(space::M))
+            .py(px(space::S))
+            .when(i > 0, |d| d.border_t_1().border_color(t.separator))
+            .soft(t.ink.opacity(0.03), 0.)
+            .when(editable && total > 1, |d| {
+                d.on_drag(DraggedPick { task: id, index: i, name: name.clone() }, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<DraggedPick>(move |s, _, _, _| s.border_t_2().border_color(accent))
+                    .on_drop(cx.listener(move |v, d: &DraggedPick, _, cx| {
+                        if d.task == id {
+                            v.move_pick(id, d.index, i, cx);
+                        }
+                    }))
+            })
+            .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
+                if e.click_count() == 2 {
+                    match &open_pick {
+                        Pick::Local(p) => crate::core::library::open_path(p),
+                        Pick::Remote(f) => v.open_remote(id, f.clone(), cx),
+                    }
+                }
+            }))
+            .context_menu(move |menu: PopupMenu, _, _| {
+                let (a, b, c) = (me.clone(), me.clone(), me.clone());
+                let mut menu = menu;
+                if editable && i > 0 {
+                    menu = menu.item(PopupMenuItem::new(tr("Nach oben")).icon(menu_icon("arrow-up")).on_click(move |_, _, cx| a.update(cx, |v, cx| v.move_pick(id, i, i - 1, cx))));
+                }
+                if editable && i + 1 < total {
+                    menu = menu.item(PopupMenuItem::new(tr("Nach unten")).icon(menu_icon("arrow-down")).on_click(move |_, _, cx| b.update(cx, |v, cx| v.move_pick(id, i, i + 1, cx))));
+                }
+                if editable {
+                    menu = menu.separator().item(PopupMenuItem::new(tr("Entfernen")).icon(menu_icon("x")).on_click(move |_, _, cx| c.update(cx, |v, cx| v.remove_pick(id, i, cx))));
+                }
+                menu
+            })
+            .when(editable && total > 1, |d| d.child(div().flex_none().cursor_grab().child(icon("grip-vertical", iconsize::S, t.tertiary))))
+            .child(file_icon(&path, iconsize::M))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::XXS))
+                    .child(div().truncate().child(name))
+                    .child(match (misfit, progress) {
+                        (Some(m), _) => div().text_size(px(font::CAPTION)).text_color(t.orange_text).child(m.message()),
+                        (None, Some(p)) => div().pt(px(space::XXS)).child(progress_bar(p, t.accent, t)),
+                        (None, None) => div().text_size(px(font::CAPTION)).text_color(t.secondary).child(if remote { format!("{size} · {}", tr("in Moodle")) } else { size }),
+                    }),
+            )
+            .when(editable, |d| {
+                d.child(
+                    div()
+                        .id(("abgabe-pick-x", i))
+                        .flex_none()
+                        .size(px(control::S))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(radius::INNER))
+                        .soft(t.ink.opacity(0.08), radius::INNER)
+                        .cursor_pointer()
+                        .key_nav()
+                        .tooltip(tip(tr("Entfernen")))
+                        .on_click(cx.listener(move |v, _, _, cx| v.remove_pick(id, i, cx)))
+                        .child(icon("x", iconsize::S, t.secondary)),
+                )
+            });
+        row.into_any_element()
+    }
+
+    fn suggested(&mut self, task: &Task, deadline: Option<&str>, picks: &[Pick], cx: &mut Context<Self>) -> Arc<Vec<PathBuf>> {
+        let lib = state::lib(cx).read(cx);
+        let version = lib.index_version ^ (picks.len() as u64) << 48;
+        if let Some((tid, v, s)) = &self.suggestions
+            && *tid == task.id
+            && *v == version
+        {
+            return s.clone();
+        }
+        let picked: HashSet<&Path> = picks.iter().filter_map(|p| if let Pick::Local(p) = p { Some(p.as_path()) } else { None }).collect();
+        let a = deadline.and_then(|id| lib.assignment(id));
+        let module = a.map(|a| a.module_id.clone());
+        let mut out: Vec<PathBuf> = a.map(|a| lib.evaluation(a)).map(|e| e.files.into_iter().chain(e.suggested).collect()).unwrap_or_default();
+        let candidates: Vec<(PathBuf, i64)> = lib.catalog.iter().filter(|f| module.is_some() && f.module_id == module && !f.is_brief).map(|f| (f.file.path.clone(), f.file.modified.timestamp())).collect();
+        out.extend(assign::suggest(task, &candidates, task.files.as_ref(), SUGGESTED * 2));
+        let mut seen = HashSet::new();
+        let rules = task.files.as_ref();
+        let names: HashSet<String> = picks.iter().map(|p| p.name().to_lowercase()).collect();
+        out.retain(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            !picked.contains(p.as_path()) && !names.contains(&name.to_lowercase()) && seen.insert(p.clone()) && rules.is_none_or(|r| assign::type_allowed(r, &name)) && p.is_file()
+        });
+        out.truncate(SUGGESTED);
+        let out = Arc::new(out);
+        self.suggestions = Some((task.id, version, out.clone()));
+        out
+    }
+
+    fn footer(&self, task: &Task, status: Option<&assign::Status>, editable: bool, offline: bool, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = task.id;
+        let (picks, text) = self.picks(id, cx);
+        let misfits = assign::check(task, &picks, &text);
+        let bar = div().flex_none().flex().items_center().gap(px(space::S)).px(px(space::XL)).py(px(space::M)).border_t_1().border_color(t.separator);
+        if let Some(s) = self.sending.as_ref().filter(|s| s.task == id) {
+            let total: u64 = s.sizes.iter().sum::<u64>().max(1);
+            let at = s.file.load(Ordering::Relaxed).min(s.sizes.len().saturating_sub(1));
+            let done: u64 = s.sizes.iter().take(at).sum::<u64>() + s.sent.load(Ordering::Relaxed).min(s.sizes.get(at).copied().unwrap_or(0));
+            let percent = (done as f64 / total as f64 * 100.).round() as u64;
+            let label = if s.sizes.is_empty() || s.finishing { tr("Moodle bestätigt …") } else { trf("%@ von %@ · %@ %", &[&(at + 1).to_string(), &s.sizes.len().to_string(), &percent.to_string()]) };
+            return bar
+                .child(spinner(iconsize::S, t.accent))
+                .child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).text_color(t.secondary).font_features(tabular()).child(label))
+                .child(Button::new("abgabe-cancel").small().label(tr("Abbrechen")).on_click(cx.listener(|v, _, _, cx| v.cancel(cx))))
+                .into_any_element();
+        }
+        let blocked = misfits.iter().find(|m| **m != Misfit::Empty).map(Misfit::message);
+        let changed = self.changed(id, cx);
+        let empty = misfits.contains(&Misfit::Empty);
+        let can_send = editable && !offline && misfits.is_empty();
+        let mut bar = bar.child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).text_color(t.orange_text).children(blocked));
+        let editing_submitted = status.is_some_and(|s| s.stage == Stage::Submitted);
+        if editing_submitted || (self.draft(id, cx).is_some() && changed) {
+            bar = bar.child(Button::new("abgabe-discard").ghost().small().label(if editing_submitted { tr("Abbrechen") } else { tr("Verwerfen") }).on_click(cx.listener(move |v, _, _, cx| v.discard(id, cx))));
+        }
+        if task.drafts && changed && !empty {
+            bar = bar.child(Button::new("abgabe-draft").small().label(tr("Als Entwurf sichern")).tooltip(keyed(&tr("Als Entwurf sichern"), &key_of(ShortcutAction::SaveSubmissionDraft))).disabled(!can_send).on_click(cx.listener(|v, _, _, cx| v.save_draft(cx))));
+        }
+        let me = cx.entity();
+        bar.child(
+            Button::new("abgabe-submit")
+                .primary()
+                .small()
+                .label(tr("Abgeben"))
+                .tooltip(keyed(&tr("Abgeben"), &key_of(ShortcutAction::SubmitAssignment)))
+                .disabled(!can_send)
+                .on_click(move |_, window, cx| me.update(cx, |v, cx| v.ask_submit(window, cx))),
+        )
+        .into_any_element()
+    }
+
+    fn files_done(&self, task: &Task, status: Option<&assign::Status>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = task.id;
+        let mut col = div().flex().flex_col().gap(px(space::XS));
+        let Some(s) = status else { return col.into_any_element() };
+        if !s.files.is_empty() {
+            let mut list = div().flex().flex_col().rounded(px(radius::CARD)).border_1().border_color(t.separator);
+            for (i, f) in s.files.iter().enumerate() {
+                let file = f.clone();
+                list = list.child(file_line(("abgabe-file", i), &f.name, f.size, t).when(i > 0, |d| d.border_t_1().border_color(t.separator)).child(link_button(("abgabe-file-open", i), tr("Öffnen"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(move |v, _, _, cx| v.open_remote(id, file.clone(), cx)))));
+            }
+            col = col.child(list);
+        }
+        if !s.text.trim().is_empty() {
+            col = col.child(div().p(px(space::M)).rounded(px(radius::CARD)).bg(t.ink.opacity(0.04)).text_size(px(font::CALLOUT)).child(s.text.clone()));
+        }
+        col.into_any_element()
+    }
+
+    fn feedback(&self, task: &Task, status: Option<&assign::Status>, module: Option<&crate::core::model::Module>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = task.id;
+        let me = cx.entity();
+        let mut col = div().flex().flex_col().gap(px(space::S));
+        let Some(fb) = status.and_then(|s| s.feedback.as_ref()) else { return col.into_any_element() };
+        if !fb.grade.is_empty() {
+            col = col.child(section_title(trf("Bewertet: %@", &[&fb.grade])));
+        } else {
+            col = col.child(section_title(tr("Feedback")));
+        }
+        if !fb.text.trim().is_empty() {
+            col = col.child(div().p(px(space::M)).rounded(px(radius::CARD)).bg(t.ink.opacity(0.04)).text_size(px(font::CALLOUT)).child(fb.text.clone()));
+        }
+        for (i, f) in fb.files.iter().enumerate() {
+            let file = f.clone();
+            let loaded = self.loaded.get(&f.url).filter(|p| p.exists()).cloned();
+            let busy = self.busy.is_some_and(|(b, what)| b == id && what == "feedback");
+            let task_c = task.clone();
+            let me = me.clone();
+            let action = match loaded {
+                Some(path) => link_button(("abgabe-fb-open", i), tr("Öffnen"), t).text_size(px(font::CALLOUT)).on_click(move |_, _, _| crate::core::library::open_path(&path)).into_any_element(),
+                None if busy => spinner(iconsize::S, t.secondary).into_any_element(),
+                None => link_button(("abgabe-fb-load", i), tr("Laden"), t).text_size(px(font::CALLOUT)).tooltip(tip(tr("In den Modulordner laden"))).on_click(move |_, _, cx| me.update(cx, |v, cx| v.load_feedback(&task_c, file.clone(), cx))).into_any_element(),
+            };
+            col = col.child(file_line(("abgabe-fb", i), &f.name, f.size, t).rounded(px(radius::INNER)).border_1().border_color(t.separator).child(action));
+        }
+        let grade = fb.grade.trim().replace(',', ".").parse::<f64>().ok().filter(|g| (0.5..=6.0).contains(g));
+        let answered = moodle_tasks::read(cx, |t| t.drafts.grades.contains(&id));
+        if let (Some(g), Some(m)) = (grade, module)
+            && !answered
+            && m.grade != Some(g)
+        {
+            let (take, close) = (me.clone(), me);
+            let (task_t, task_c) = (task.clone(), task.clone());
+            col = col.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(space::S))
+                    .px(px(space::M))
+                    .py(px(space::S))
+                    .rounded(px(radius::CONTROL))
+                    .bg(t.ink.opacity(0.04))
+                    .text_size(px(font::CALLOUT))
+                    .child(div().flex_1().min_w_0().child(trf("Note %@ für %@ übernehmen?", &[&fb.grade, &if m.name.trim().is_empty() { m.code.clone() } else { m.name.clone() }])))
+                    .child(Button::new("abgabe-grade").small().label(tr("Übernehmen")).on_click(move |_, _, cx| take.update(cx, |v, cx| v.take_grade(&task_t, g, cx))))
+                    .child(
+                        div()
+                            .id("abgabe-grade-x")
+                            .size(px(control::S))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(radius::INNER))
+                            .soft(t.ink.opacity(0.08), radius::INNER)
+                            .cursor_pointer()
+                            .key_nav()
+                            .tooltip(tip(tr("Nicht übernehmen")))
+                            .on_click(move |_, _, cx| close.update(cx, |v, cx| v.close_grade(task_c.id, cx)))
+                            .child(icon("x", iconsize::S, t.secondary)),
+                    ),
+            );
+        }
+        col.into_any_element()
+    }
+
+    fn comments(&self, thread: &[Comment], t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let busy = self.busy.is_some_and(|(_, what)| what == "comment");
+        let mut col = div().flex().flex_col().gap(px(space::S)).child(div().text_size(px(font::CALLOUT)).font_weight(FontWeight::SEMIBOLD).child(if thread.is_empty() { tr("Kommentare") } else { trf("Kommentare (%@)", &[&thread.len().to_string()]) }));
+        for c in thread {
+            col = col.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::XXS))
+                    .p(px(space::S))
+                    .rounded(px(radius::CONTROL))
+                    .bg(if c.mine { t.accent.opacity(0.08) } else { t.ink.opacity(0.04) })
+                    .child(div().flex().gap(px(space::XS)).text_size(px(font::CAPTION)).text_color(t.secondary).child(div().font_weight(FontWeight::MEDIUM).child(if c.mine { tr("Du") } else { c.author.clone() })).child("·").child(when(c.at)))
+                    .child(div().text_size(px(font::CALLOUT)).child(c.text.clone())),
+            );
+        }
+        let send = Button::new("abgabe-comment-send").small().ghost().icon(menu_icon("send")).tooltip(keyed(&tr("Senden"), "↩")).loading(busy).on_click(cx.listener(|v, _, _, cx| v.send_comment(cx)));
+        col = col.child(div().flex().items_end().gap(px(space::S)).child(div().flex_1().min_w_0().child(Textarea::new(&self.comment))).child(send));
+        col.into_any_element()
+    }
+}
+
+fn file_line(id: impl Into<ElementId>, name: &str, size: u64, t: &Theme) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(space::S))
+        .px(px(space::M))
+        .py(px(space::S))
+        .soft(t.ink.opacity(0.03), 0.)
+        .cursor_pointer()
+        .child(file_icon(Path::new(name), iconsize::M))
+        .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().child(name.to_string())).child(div().text_size(px(font::CAPTION)).text_color(t.secondary).child(size_label(size))))
+}
+
+fn quiet(t: &Theme, icon_name: &str, text: String, action: Option<AnyElement>) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(space::S))
+        .px(px(space::M))
+        .py(px(space::S))
+        .rounded(px(radius::CONTROL))
+        .bg(t.ink.opacity(0.04))
+        .text_size(px(font::CALLOUT))
+        .child(icon(icon_name, iconsize::S, t.secondary))
+        .child(div().flex_1().min_w_0().text_color(t.secondary).child(text))
+        .children(action)
+        .into_any_element()
+}
+
+fn keyed(action: &str, key: &str) -> String {
+    if key.is_empty() { action.to_string() } else { format!("{action}  {key}") }
+}
+
+fn key_of(action: ShortcutAction) -> String {
+    action.active_shortcut().map(|s| s.display()).unwrap_or_default()
+}
+
+impl Render for SubmitView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::get(cx);
+        if std::mem::take(&mut self.wants_focus) {
+            window.focus(&self.focus, cx);
+        }
+        if let Some(text) = self.pending_text.take() {
+            self.text.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        if std::mem::take(&mut self.clear_comment) {
+            self.comment.update(cx, |c, cx| c.set_value("", window, cx));
+        }
+        let snapshot = self.snapshot(cx);
+        let now = chrono::Utc::now().timestamp();
+        let checking = moodle_tasks::read(cx, |t| t.checking);
+        let wide = window.viewport_size().width >= px(metrics::SPLIT);
+        let root = div()
+            .id("abgaben")
+            .track_focus(&self.focus)
+            .key_context("MoodleSubmit")
+            .size_full()
+            .flex()
+            .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|v, _: &super::app::SubmitAssignment, window, cx| v.ask_submit(window, cx)))
+            .on_action(cx.listener(|v, _: &super::app::SaveSubmissionDraft, _, cx| v.save_draft(cx)))
+            .on_action(cx.listener(|v, _: &super::app::AddSubmissionFiles, _, cx| v.choose(cx)))
+            .on_action(cx.listener(|v, _: &super::app::PreviousAssignment, _, cx| v.step(false, cx)))
+            .on_action(cx.listener(|v, _: &super::app::NextAssignment, _, cx| v.step(true, cx)));
+        if snapshot.fetched == 0 {
+            let problem = moodle_tasks::read(cx, |t| t.problem.clone());
+            let body = match problem {
+                Some(e) if !checking => {
+                    let retry = Button::new("abgaben-retry").label(tr("Erneut versuchen")).on_click(|_, _, cx| moodle_tasks::check(true, cx));
+                    unavailable("cloud-off", tr("Abgaben noch nicht geladen"), e.message(), &t).child(div().pt(px(space::S)).child(retry)).into_any_element()
+                }
+                _ => div().size_full().flex().items_center().justify_center().child(spinner(iconsize::L, t.secondary)).into_any_element(),
+            };
+            return root.child(body);
+        }
+        if snapshot.lacks("mod_assign_get_assignments") {
+            return root.child(unavailable("globe", tr("Abgaben nur im Browser"), tr("Dein Moodle erlaubt das Abgeben nur im Browser."), &t));
+        }
+        let selected = self.selected.filter(|id| snapshot.task(*id).is_some());
+        if wide {
+            let list = div().w(px(metrics::LIST)).flex_none().h_full().border_r_1().border_color(t.separator).child(self.list(&snapshot, now, &t, cx));
+            let detail = match selected {
+                Some(id) => self.detail(&snapshot, id, now, false, window, &t, cx),
+                None => unavailable("file-up", tr("Abgabe wählen"), tr("Links eine Aufgabe wählen."), &t).into_any_element(),
+            };
+            root.child(list).child(div().flex_1().min_w_0().h_full().flex().flex_col().child(detail))
+        } else if let Some(id) = selected.filter(|_| self.detail) {
+            let detail = self.detail(&snapshot, id, now, true, window, &t, cx);
+            root.child(div().size_full().flex().flex_col().child(detail))
+        } else {
+            root.child(self.list(&snapshot, now, &t, cx))
+        }
+    }
+}
+
+/// Asks once before handing in, naming the assignment, its files and the due date, with Moodle's statement to confirm.
+struct Confirm {
+    task: Task,
+    status: Option<assign::Status>,
+    picks: Vec<Pick>,
+    accepted: bool,
+    then: Option<Then>,
+}
+
+type Then = Box<dyn FnOnce(bool, &mut App)>;
+
+impl EventEmitter<Dismissed> for Confirm {}
+
+impl Confirm {
+    fn needs_statement(&self) -> bool {
+        self.task.drafts && !self.task.statement.trim().is_empty()
+    }
+
+    fn go(&mut self, cx: &mut Context<Self>) {
+        if self.needs_statement() && !self.accepted {
+            return;
+        }
+        let accepted = self.accepted;
+        if let Some(then) = self.then.take() {
+            cx.emit(Dismissed);
+            cx.defer(move |cx| then(accepted, cx));
+        }
+    }
+}
+
+impl Render for Confirm {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::get(cx);
+        let due = self.task.due_for(self.status.as_ref());
+        let count = self.picks.len();
+        let files = match count {
+            0 => tr("Nur Text"),
+            1 => tr("1 Datei"),
+            n => trf("%@ Dateien", &[&n.to_string()]),
+        };
+        let line = if due > 0 { format!("{files} · {}", trf("bis %@", &[&when(due)])) } else { files };
+        let mut names = div().flex().flex_col().gap(px(space::XXS)).text_size(px(font::CALLOUT));
+        for p in self.picks.iter().take(NAMED) {
+            names = names.child(div().flex().items_center().gap(px(space::S)).child(file_icon(Path::new(&p.name()), iconsize::S)).child(div().truncate().child(p.name())));
+        }
+        if count > NAMED {
+            names = names.child(caption(trf("+ %@ weitere", &[&(count - NAMED).to_string()]), &t));
+        }
+        let locks = self.task.drafts;
+        let statement = self.needs_statement().then(|| {
+            Checkbox::new("abgabe-statement").label(self.task.statement.clone()).checked(self.accepted).on_click(cx.listener(|c, v: &bool, _, cx| {
+                c.accepted = *v;
+                cx.notify();
+            }))
+        });
+        let ready = !self.needs_statement() || self.accepted;
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .on_action(cx.listener(|c, _: &gpui_kit::base::actions::Confirm, _, cx| c.go(cx)))
+            .child(
+                div()
+                    .px(px(space::XL))
+                    .pt(px(space::L))
+                    .pb(px(space::M))
+                    .flex()
+                    .flex_col()
+                    .gap(px(space::S))
+                    .child(div().text_size(px(font::TITLE2)).font_weight(FontWeight::SEMIBOLD).child(trf("„%@“ abgeben?", &[&self.task.name])))
+                    .child(caption(line, &t))
+                    .child(names)
+                    .when(locks, |d| d.child(caption(tr("Danach lässt sich nichts mehr ändern."), &t)))
+                    .children(statement.map(|s| div().pt(px(space::S)).text_size(px(font::CALLOUT)).child(s))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(space::S))
+                    .p(px(space::L))
+                    .border_t_1()
+                    .border_color(t.separator)
+                    .child(Button::new("abgabe-confirm-no").label(tr("Abbrechen")).on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))))
+                    .child(Button::new("abgabe-confirm-yes").primary().label(tr("Abgeben")).disabled(!ready).on_click(cx.listener(|c, _, _, cx| c.go(cx)))),
+            )
+    }
+}

@@ -159,6 +159,14 @@ pub mod moodle {
     pub const PLACE: f32 = 200.;
     /// The slot at the end of a row that holds its action, so nothing shifts when it shows.
     pub const ACTION: f32 = 88.;
+    /// One part of the Dateien/Abgaben/Neues switch.
+    pub const SEGMENT: f32 = 84.;
+    /// The dot that marks something unread.
+    pub const UNREAD: f32 = 6.;
+    /// Width of the assignment list beside the chosen one.
+    pub const LIST: f32 = 320.;
+    /// From this window width on, the list and the chosen assignment sit side by side.
+    pub const SPLIT: f32 = 920.;
 }
 
 /// The notes explorer beside the open note.
