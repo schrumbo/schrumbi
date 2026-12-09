@@ -12,37 +12,40 @@ moodle.uni-example.edu
 
 - If you subscribed to a Moodle calendar, the address is already filled in.
 - Your password goes to your Moodle once and is not saved. Schrumbi only keeps the key Moodle hands back, outside your study folder.
-- If you sign in through your university's login page, choose {ui:Ich habe schon einen Schlüssel}. You find the key in Moodle under profile picture → Preferences → Security keys, next to “Moodle mobile web service”.
+- If your Moodle sends you to a university page to sign in, choose {ui:Mit Schlüssel anmelden}. {ui:Schlüssel-Seite öffnen} takes you to the key; copy the one for “Moodle mobile web service” and paste it.
 - {ui:Abmelden} in the menu at the top right deletes the key. Downloaded files stay.
 
 ## Download New Files
 
-The list only shows what you don't have yet, by course and newest first.
+The list only shows what you don't have yet, by course and newest first. When a course has many new files, you see the newest five; {ui:%@ weitere zeigen} unfolds the rest.
 
 | Action | Effect |
 |---|---|
-| {ui:Alle neuen laden} | downloads everything new at once |
-| Double-click or {key:return} | downloads the selected file |
+| {ui:Alle %@ laden} | downloads everything new at once |
+| {ui:Laden} in the row, double-click or {key:return} | downloads the selected file |
+| Box in front of the file | adds it to the selection; {ui:%@ ausgewählte laden} then downloads only the selection |
 | {key:shift-return} | downloads it to the other place |
 | {key:space} | marks the file or folds the course |
 | {key:shift-down} / {key:shift-up} | extends the selection |
 | {key:shift-return} on a course | downloads everything new in it |
-| {key:cmd-a} | selects all new files |
+| {key:cmd-a} | selects all visible new files |
 | {key:left} / {key:right} | folds or unfolds a course |
 | {key:escape} | clears the selection |
 
-- New files go to the Inbox. In the menu at the top right choose {ui:Neue Dateien: gleich einsortieren}; then they go to their module's material folder.
-- Filing works for courses linked to a module. Right-click a course → {ui:Kurs einem Modul zuordnen}. Without a link the file goes to the Inbox.
+- Below the title it says where new files go. Click {ui:die Inbox} and choose {ui:Gleich in die Ordner der Module}; then they go to their module's material folder.
+- This works for courses linked to a module. Click {ui:Modul zuordnen} in the course row, or right-click the course. Without a link the file goes to the Inbox.
+- Click the module name on a course to change the link or remove it ({ui:Zuordnung aufheben}).
 - Schrumbi never overwrites: if a file with that name is already there, the new one gets a number.
 - A download is one step you can undo.
-- Download, refresh and sign out are also in the command palette under “Moodle”.
+- At the bottom it says when Schrumbi last looked; the arrow next to it checks right away.
+- Download, refresh, where new files go, “show already downloaded” and sign out are also in the command palette under “Moodle”.
 
 ## Already Downloaded
 
-Downloaded files leave the list. When everything is in, it says {ui:Alles geladen.}; {ui:Bereits geladene zeigen (%@)} brings them back.
+Downloaded files leave the list. When everything is in, it says {ui:Alles geladen.}; {ui:Bereits geladene zeigen (%@)} at the bottom right brings them back.
 
 - A file also counts as downloaded when one with the same name and size already lies in the Inbox or the module folder.
-- When someone changes the file in Moodle, it comes back with {ui:Neue Fassung}. The new version gets the date in its name.
+- When someone changes the file in Moodle, it comes back with {ui:Neue Fassung}. The new version gets the date in its name; the old one stays.
 
 ````example New version
 Slides 03 (2026-12-09).pdf

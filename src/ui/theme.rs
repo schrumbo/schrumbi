@@ -155,8 +155,10 @@ pub mod moodle {
     pub const CARD: f32 = 440.;
     /// Width of the bulk download bar.
     pub const PROGRESS: f32 = 160.;
-    /// Widest "where it landed" note on a row.
+    /// Widest "where it landed" note or module chip on a row.
     pub const PLACE: f32 = 200.;
+    /// The slot at the end of a row that holds its action, so nothing shifts when it shows.
+    pub const ACTION: f32 = 88.;
 }
 
 /// The notes explorer beside the open note.
