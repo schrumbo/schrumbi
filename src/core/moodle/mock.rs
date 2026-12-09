@@ -36,11 +36,25 @@ pub struct Spec {
     pub vpn_only: bool,
     /// Size of one extra file in the first course, for throughput runs.
     pub big: u64,
+    /// How many assignments there are, spread over the courses.
+    pub tasks: usize,
+    /// Every assignment function answers that apps are not allowed.
+    pub assign_off: bool,
+    pub comments_off: bool,
+    pub notices_off: bool,
+    /// Removing a submission is a function this Moodle does not know.
+    pub remove_off: bool,
+    /// The first upload of a file with `kaputt` in its name fails once.
+    pub upload_fail: bool,
+    /// Saving a submission drops its last file, so the read-back must notice.
+    pub save_mismatch: bool,
+    /// Uploads are slowed down, so progress and cancelling can be watched.
+    pub upload_slow: bool,
 }
 
 impl Default for Spec {
     fn default() -> Self {
-        Self { courses: 3, files: 12, blocked: false, no_enrol: false, short: false, vpn_only: false, big: 0 }
+        Self { courses: 3, files: 12, blocked: false, no_enrol: false, short: false, vpn_only: false, big: 0, tasks: 9, assign_off: false, comments_off: false, notices_off: false, remove_off: false, upload_fail: false, save_mismatch: false, upload_slow: false }
     }
 }
 
@@ -57,6 +71,14 @@ impl Spec {
                 Some(("courses", n)) => spec.courses = n.parse().unwrap_or(spec.courses).clamp(0, 500),
                 Some(("files", n)) => spec.files = n.parse().unwrap_or(spec.files).min(100_000),
                 Some(("big", n)) => spec.big = n.parse::<u64>().unwrap_or(0).min(4096) << 20,
+                Some(("tasks", n)) => spec.tasks = n.parse().unwrap_or(spec.tasks).min(20_000),
+                None if part == "assign-off" => spec.assign_off = true,
+                None if part == "comments-off" => spec.comments_off = true,
+                None if part == "notices-off" => spec.notices_off = true,
+                None if part == "remove-off" => spec.remove_off = true,
+                None if part == "upload-fail" => spec.upload_fail = true,
+                None if part == "save-mismatch" => spec.save_mismatch = true,
+                None if part == "upload-slow" => spec.upload_slow = true,
                 None if part == "vpn-only" => spec.vpn_only = true,
                 None if part == "blocked" => spec.blocked = true,
                 None if part == "noenrol" => spec.no_enrol = true,
@@ -110,11 +132,12 @@ pub fn start(spec: Spec) -> std::io::Result<Server> {
     let address = if spec.vpn_only { format!("http://{INTERNAL_HOST}") } else { direct.clone() };
     let base = address.clone();
     let only_routed = spec.vpn_only;
+    let state = Arc::new(Mutex::new(super::mock_assign::State::new(&spec, course_id)));
     std::thread::Builder::new().name("moodle-mock".into()).spawn(move || {
         for stream in listener.incoming().flatten() {
-            let (spec, base) = (spec.clone(), base.clone());
+            let (spec, base, state) = (spec.clone(), base.clone(), state.clone());
             std::thread::spawn(move || {
-                let _ = serve(stream, &spec, &base);
+                let _ = serve(stream, &spec, &base, &state);
             });
         }
     })?;
@@ -253,31 +276,56 @@ fn form(text: &str) -> HashMap<String, String> {
     url::form_urlencoded::parse(text.as_bytes()).into_owned().collect()
 }
 
-fn serve(stream: TcpStream, spec: &Spec, base: &str) -> std::io::Result<()> {
+type Shared = Arc<Mutex<super::mock_assign::State>>;
+
+fn serve(stream: TcpStream, spec: &Spec, base: &str, state: &Shared) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut line = String::new();
     reader.read_line(&mut line)?;
     let mut parts = line.split_whitespace();
     let (method, target) = (parts.next().unwrap_or_default().to_string(), parts.next().unwrap_or_default().to_string());
     let mut length = 0usize;
+    let mut content_type = String::new();
     loop {
         let mut header = String::new();
         if reader.read_line(&mut header)? == 0 || header.trim().is_empty() {
             break;
         }
-        if let Some((k, v)) = header.split_once(':')
-            && k.trim().eq_ignore_ascii_case("content-length")
-        {
-            length = v.trim().parse().unwrap_or(0);
+        if let Some((k, v)) = header.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                length = v.trim().parse().unwrap_or(0);
+            } else if k.trim().eq_ignore_ascii_case("content-type") {
+                content_type = v.trim().to_string();
+            }
         }
     }
-    let mut body = vec![0; length.min(1 << 20)];
-    reader.read_exact(&mut body)?;
     let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+    let uploading = path == "/webservice/upload.php";
+    let mut body = vec![0; length.min(if uploading { 512 << 20 } else { 1 << 20 })];
+    if uploading && spec.upload_slow {
+        let mut at = 0;
+        while at < body.len() {
+            let end = (at + 64 * 1024).min(body.len());
+            reader.read_exact(&mut body[at..end])?;
+            at = end;
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+    } else {
+        reader.read_exact(&mut body)?;
+    }
     let mut params = form(query);
-    params.extend(form(&String::from_utf8_lossy(&body)));
     let outside = spec.vpn_only && !stream.peer_addr().is_ok_and(|a| routed(a.port()));
-    let (status, kind, bytes) = if outside { ("403 Forbidden", "text/html", b"<html>Nur aus dem Uni-Netz</html>".to_vec()) } else { route(&method, path, &params, spec, base) };
+    let (status, kind, bytes) = if outside {
+        ("403 Forbidden", "text/html", b"<html>Nur aus dem Uni-Netz</html>".to_vec())
+    } else if uploading && method == "POST" {
+        let (fields, files) = super::mock_assign::multipart(&body, &content_type);
+        params.extend(fields);
+        let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        json_reply(super::mock_assign::upload(&params, files, spec, &mut s))
+    } else {
+        params.extend(form(&String::from_utf8_lossy(&body)));
+        route(&method, path, &params, spec, base, state)
+    };
     let mut out = stream;
     write!(out, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", bytes.len())?;
     out.write_all(&bytes)?;
@@ -291,7 +339,7 @@ fn json_reply(v: Value) -> (&'static str, &'static str, Vec<u8>) {
     ("200 OK", "application/json; charset=utf-8", v.to_string().into_bytes())
 }
 
-fn route(method: &str, path: &str, params: &HashMap<String, String>, spec: &Spec, base: &str) -> (&'static str, &'static str, Vec<u8>) {
+fn route(method: &str, path: &str, params: &HashMap<String, String>, spec: &Spec, base: &str, state: &Shared) -> (&'static str, &'static str, Vec<u8>) {
     let get = |k: &str| params.get(k).map(String::as_str).unwrap_or_default();
     match (method, path) {
         ("POST", "/login/token.php") => json_reply(if spec.blocked {
@@ -306,8 +354,19 @@ fn route(method: &str, path: &str, params: &HashMap<String, String>, spec: &Spec
         } else if get("wstoken") != TOKEN {
             json!({ "exception": "moodle_exception", "errorcode": "invalidtoken", "message": format!("Ungültiges Token - Token nicht gefunden ({})", get("wstoken")) })
         } else {
-            function(get("wsfunction"), params, spec, base)
+            let mut s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            super::mock_assign::function(get("wsfunction"), params, spec, base, &mut s).unwrap_or_else(|| function(get("wsfunction"), params, spec, base))
         }),
+        ("GET", p) if p.starts_with("/webservice/pluginfile.php/1/assign") => {
+            if get("token") != TOKEN {
+                return json_reply(json!({ "error": "Invalid token", "errorcode": "invalidtoken" }));
+            }
+            let s = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match super::mock_assign::file(p, &s) {
+                Some(bytes) => ("200 OK", "application/pdf", bytes),
+                None => ("404 Not Found", "text/plain", b"not found".to_vec()),
+            }
+        }
         ("GET", p) if p.starts_with("/webservice/pluginfile.php/") => {
             if get("token") != TOKEN {
                 return json_reply(json!({ "error": "Invalid token", "errorcode": "invalidtoken" }));
