@@ -181,8 +181,7 @@ impl OpenVpn {
     }
 
     /// Whether the file asks for a name and password.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn needs_login(&self) -> bool {
+        pub fn needs_login(&self) -> bool {
         openvpn::needs_login(&self.config)
     }
 
@@ -258,19 +257,16 @@ impl Access {
 }
 
 /// The answer for a gateway that needs OpenConnect, on a computer where Schrumbi cannot start it for Moodle alone.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn windows_answer(gateway: &Gateway) -> String {
     trf("Das ist ein Zugang für %@. Unter Windows geht er nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.", &[&gateway.protocol.label()])
 }
 
 /// The answer for an OpenVPN file on a computer where Schrumbi cannot start OpenVPN for Moodle alone.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn openvpn_windows_answer() -> String {
     tr("Das ist eine OpenVPN-Datei. Unter Windows geht OpenVPN nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.")
 }
 
 /// The answer when the OpenVPN on this computer is older than Schrumbi can use.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn openvpn_too_old_answer() -> String {
     tr("Dein OpenVPN ist dafür zu alt. Schrumbi braucht Version 2.7 oder neuer.")
 }
@@ -668,6 +664,56 @@ pub fn route() -> Option<Route> {
     route_for(&access, if matches!(access, Access::WireGuard { .. } | Access::OpenConnect { .. } | Access::OpenVpn { .. }) { relay::Relay::get() } else { None })
 }
 
+/// The sentence for a university that wants a code or a group chosen by the person.
+pub fn needs_you_text() -> String {
+    tr("Für Moodle fragt deine Uni wieder nach einem Code.")
+}
+
+fn wrong_password_text() -> String {
+    tr("Benutzername oder Passwort stimmen nicht. Schrumbi versucht es nicht von selbst noch einmal.")
+}
+
+fn vendor_only_text() -> String {
+    tr("Deine Uni verlangt eine Anmeldung, die nur ihr eigenes VPN-Programm kann. Schalte es wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.")
+}
+
+fn no_gateway_text() -> String {
+    tr("Der VPN-Zugang deiner Uni antwortet gerade nicht.")
+}
+
+fn no_answer_text() -> String {
+    tr("Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal.")
+}
+
+/// The plain sentence for a sign-in that did not work.
+#[cfg(unix)]
+pub fn fail_text(fail: &openconnect::Fail) -> String {
+    match fail {
+        openconnect::Fail::WrongPassword => wrong_password_text(),
+        openconnect::Fail::VendorOnly => vendor_only_text(),
+        openconnect::Fail::NoGateway => no_gateway_text(),
+        openconnect::Fail::Other(text) if text.trim().is_empty() => no_answer_text(),
+        openconnect::Fail::Other(text) => text.clone(),
+    }
+}
+
+/// Whether a start without the person ran into a question for `access` that only the person can answer.
+#[cfg(unix)]
+pub fn asks_again(access: &Access) -> bool {
+    match access {
+        Access::OpenConnect { .. } => openconnect::pending().is_some(),
+        Access::OpenVpn { .. } => openvpn::pending().is_some(),
+        Access::WireGuard { .. } | Access::Proxy { .. } => false,
+    }
+}
+
+/// Like `asks_again`, for the saved access, without copying it.
+#[cfg(unix)]
+pub fn saved_asks_again() -> bool {
+    let mut cur = current();
+    cur.get_or_insert_with(|| file().and_then(|f| load_from(&f))).as_ref().is_some_and(asks_again)
+}
+
 /// The plain sentence for a request that did not get through the access.
 pub fn trouble(route: &Route) -> String {
     let Some(health) = &route.health else {
@@ -685,13 +731,13 @@ pub fn trouble(route: &Route) -> String {
         Some(stack::Problem::NoAnswer) => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
         Some(stack::Problem::LinkGone) => tr("Die Verbindung zum Uni-Netz ist abgebrochen. Schrumbi verbindet beim nächsten Mal neu."),
         Some(stack::Problem::ProgramMissing) => trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&route.program]),
-        Some(stack::Problem::NeedsYou) => tr("Für Moodle fragt deine Uni wieder nach einem Code."),
+        Some(stack::Problem::NeedsYou) => needs_you_text(),
         Some(stack::Problem::NeedsTrust) => tr("Schrumbi kann nicht prüfen, ob das wirklich der Zugang deiner Uni ist."),
-        Some(stack::Problem::WrongPassword) => tr("Benutzername oder Passwort stimmen nicht. Schrumbi versucht es nicht von selbst noch einmal."),
-        Some(stack::Problem::VendorOnly) => tr("Deine Uni verlangt eine Anmeldung, die nur ihr eigenes VPN-Programm kann. Schalte es wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst."),
-        Some(stack::Problem::NoGateway) => tr("Der VPN-Zugang deiner Uni antwortet gerade nicht."),
+        Some(stack::Problem::WrongPassword) => wrong_password_text(),
+        Some(stack::Problem::VendorOnly) => vendor_only_text(),
+        Some(stack::Problem::NoGateway) => no_gateway_text(),
         None if up => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
-        None => tr("Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal."),
+        None => no_answer_text(),
     }
 }
 

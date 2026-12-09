@@ -783,6 +783,34 @@ mod openconnect_flow {
     }
 
     #[test]
+    fn programs_are_upgraded_with_brew() {
+        let brew = scratch("brew-upgrade").join("brew");
+        let script = |body: &str| {
+            std::fs::write(&brew, body).unwrap();
+            std::fs::set_permissions(&brew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        };
+        script("#!/bin/sh\necho 'Error: kaputt'\nexit 1\n");
+        assert_eq!(external::upgrade_openconnect(&brew).unwrap_err().to_string(), "Error: kaputt");
+        assert_eq!(external::upgrade_openvpn(&brew).unwrap_err().to_string(), "Error: kaputt");
+        script("#!/bin/sh\n[ \"$*\" = \"upgrade openconnect\" ] && [ \"$HOMEBREW_NO_AUTO_UPDATE\" = 1 ]\n");
+        external::upgrade_openconnect(&brew).unwrap();
+        assert!(external::upgrade_openvpn(&brew).is_err());
+        script("#!/bin/sh\n[ \"$*\" = \"upgrade openvpn\" ] && [ \"$HOMEBREW_NO_AUTO_UPDATE\" = 1 ]\n");
+        external::upgrade_openvpn(&brew).unwrap();
+        assert!(external::upgrade_openvpn(&brew.with_file_name("fehlt")).is_err());
+    }
+
+    #[test]
+    fn failures_have_one_plain_sentence() {
+        assert!(fail_text(&Fail::WrongPassword).starts_with("Benutzername oder Passwort"));
+        assert!(fail_text(&Fail::VendorOnly).contains("eigenes VPN-Programm"));
+        assert!(fail_text(&Fail::NoGateway).contains("antwortet gerade nicht"));
+        assert_eq!(fail_text(&Fail::Other("Etwas ging schief".into())), "Etwas ging schief");
+        assert!(!fail_text(&Fail::Other(String::new())).is_empty());
+        assert!(!asks_again(&Access::Proxy { proxy: Proxy { kind: ProxyKind::Http, host: "p".into(), port: 1, user: String::new(), password: String::new() } }));
+    }
+
+    #[test]
     fn cookie_lines_are_unquoted_like_a_shell() {
         let cookie = parse_cookie("COOKIE='abc'\\''def'\nHOST='h'\nCONNECT_URL='https://vpn.uni.de/'\nFINGERPRINT='pin-sha256:X='\nRESOLVE='a:1.2.3.4'\nOTHER='x'\n").unwrap();
         assert_eq!((cookie.cookie.as_str(), cookie.host.as_str(), cookie.connect_url.as_str(), cookie.fingerprint.as_str(), cookie.resolve.as_str()), ("abc'def", "h", "https://vpn.uni.de/", "pin-sha256:X=", "a:1.2.3.4"));

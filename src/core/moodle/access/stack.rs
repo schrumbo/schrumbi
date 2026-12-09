@@ -262,7 +262,6 @@ struct PacketLink {
 }
 
 #[cfg(unix)]
-#[cfg_attr(not(test), allow(dead_code))]
 impl PacketLink {
     fn new(stream: tokio::net::UnixStream) -> PacketLink {
         PacketLink { stream, out: VecDeque::new(), inbuf: Vec::new(), chunk: vec![0u8; CHUNK], open: true }
@@ -365,7 +364,6 @@ impl PacketLink {
 enum Link {
     WireGuard(Box<WgLink>),
     #[cfg(unix)]
-    #[cfg_attr(not(test), allow(dead_code))]
     Packets(PacketLink),
 }
 

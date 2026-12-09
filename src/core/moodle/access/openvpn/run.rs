@@ -50,7 +50,6 @@ fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// What the university asked for that only the person can answer, when a silent start ran into it.
 pub fn pending() -> Option<Ask> {
     locked(&PENDING).clone()
@@ -62,7 +61,6 @@ pub(crate) fn saved(vpn: &OpenVpn) {
     *locked(&PENDING) = None;
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// Keeps a connected session from an interactive login for two minutes, so the next start uses it instead of asking for a code again.
 pub fn adopt(vpn: &OpenVpn, session: Session) {
     if !session.connected {
@@ -410,7 +408,6 @@ impl Session {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     /// Answers the last question: the code from an authenticator app.
     pub fn answer(&mut self, text: &str) {
         let code = text.replace(['\n', '\r'], "");
@@ -548,7 +545,6 @@ impl Session {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// Starts OpenVPN for `vpn` with the saved name and password, to be answered step by step; `io::Error` when OpenVPN is missing or this instance may not connect.
 pub fn login(vpn: &OpenVpn) -> io::Result<Session> {
     let env = env_for(vpn);

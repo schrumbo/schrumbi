@@ -55,19 +55,26 @@ Folien 03 (2026-12-09).pdf
 
 Geht Moodle nur auf dem Campus oder mit VPN? Dann nutzt Schrumbi den Zugang deiner Uni, nur für Moodle. Der Rest deines Computers bleibt, wie er ist. Unter der Anmeldung oder im Menü oben rechts: {ui:Über das Uni-Netz verbinden…}.
 
-1. WireGuard-Datei hineinziehen, auswählen oder eine Proxy-Adresse einfügen.
-2. {ui:Verbinden} klicken. Schrumbi prüft, ob Moodle antwortet, und speichert erst dann.
+1. Datei hineinziehen, auswählen oder die Adresse einfügen.
+2. Uni-Benutzername und Passwort eingeben, wenn Schrumbi danach fragt, und {ui:Verbinden} klicken. Schrumbi prüft, ob Moodle antwortet, und speichert erst dann.
 
-````example Proxy-Adresse
+````example Adressen
 socks5://proxy.uni-beispiel.de:1080
+vpn.uni-beispiel.de
 ````
 
 | Zugang | Geht |
 |---|---|
-| WireGuard (.conf) | ja, eingebaut |
+| WireGuard-Datei (.conf), auch von eduVPN | ja, eingebaut |
 | SOCKS5- oder HTTP-Proxy | ja, eingebaut |
-| OpenVPN, Cisco AnyConnect, IPsec | nur für den ganzen Computer: VPN wie gewohnt einschalten |
+| OpenVPN-Datei (.ovpn mit allem darin) | macOS und Linux mit OpenVPN 2.7 oder neuer |
+| Cisco-AnyConnect-Profil oder VPN-Adresse, GlobalProtect, Pulse, Fortinet | macOS und Linux mit OpenConnect |
+| IPsec, unter Windows auch OpenVPN und AnyConnect | nur für den ganzen Computer: VPN wie gewohnt einschalten |
 
+- Fehlt OpenConnect oder OpenVPN, bietet Schrumbi {ui:Installieren} mit Homebrew an; sonst führt {ui:Anleitung öffnen} zur Anleitung.
+- Fragt deine Uni nach einem Code, steht die Frage im Fenster. Der Code wird nie gespeichert. Beim nächsten Mal fragt die Uni wieder, dann hilft {ui:Code eingeben}.
+- Kann Schrumbi das Zertifikat nicht prüfen, fragt es einmal. {ui:Vertrauen} nur, wenn die Adresse von deiner Uni stammt.
+- Nutzt deine Uni eduVPN, lade auf deren eduVPN-Seite eine WireGuard-Datei herunter und zieh sie hinein.
 - Schlüssel und Passwörter liegen geschützt außerhalb deines Studienordners. Die Datei selbst wird nicht kopiert.
 - Die Verbindung steht nur, solange Schrumbi mit Moodle spricht, und schließt nach einer stillen Minute.
 - {ui:Verbindung testen} prüft sie jederzeit, {ui:Entfernen} löscht den Zugang.

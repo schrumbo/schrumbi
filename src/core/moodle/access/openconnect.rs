@@ -94,13 +94,11 @@ pub(crate) fn forget(server: &str) {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// What the university asked for that only the person can answer, when a silent start ran into it.
 pub fn pending() -> Option<Ask> {
     locked(&PENDING).clone()
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// Keeps a cookie from an interactive login, so the next start goes straight to the tunnel.
 pub fn remember(gateway: &Gateway, cookie: Cookie) {
     put(&gateway.server, cookie);
@@ -244,7 +242,6 @@ impl Login {
         Ok(Login { child, stdin, pieces, out: Vec::new(), err: Vec::new(), open: 2, user: gateway.user.clone(), password: gateway.password.clone(), asked_user: false, asked_code: false, answered: 0, seen: (0, Instant::now()), done: false })
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
     /// Answers the last question: a code, or one of the offered groups.
     pub fn answer(&mut self, text: &str) {
         self.write_line(text);
@@ -417,7 +414,6 @@ pub(super) fn parse_cookie(out: &str) -> Option<Cookie> {
     (!cookie.cookie.is_empty() && !cookie.connect_url.is_empty()).then_some(cookie)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 /// Starts a login for `gateway` with the saved name and password; `io::Error` when OpenConnect is missing or this instance may not connect.
 pub fn login(gateway: &Gateway) -> io::Result<Login> {
     match env_for(gateway).find() {

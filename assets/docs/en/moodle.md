@@ -55,19 +55,26 @@ Slides 03 (2026-12-09).pdf
 
 Does Moodle only work on campus or with a VPN? Then Schrumbi uses your university's access, for Moodle only. The rest of your computer stays as it is. Below the sign-in or in the menu at the top right: {ui:Über das Uni-Netz verbinden…}.
 
-1. Drag in a WireGuard file, choose one or paste a proxy address.
-2. Click {ui:Verbinden}. Schrumbi checks that Moodle answers and only then saves it.
+1. Drag in a file, choose one or paste the address.
+2. Enter your university username and password when Schrumbi asks, and click {ui:Verbinden}. Schrumbi checks that Moodle answers and only then saves it.
 
-````example Proxy address
+````example Addresses
 socks5://proxy.uni-example.edu:1080
+vpn.uni-example.edu
 ````
 
 | Access | Works |
 |---|---|
-| WireGuard (.conf) | yes, built in |
+| WireGuard file (.conf), also from eduVPN | yes, built in |
 | SOCKS5 or HTTP proxy | yes, built in |
-| OpenVPN, Cisco AnyConnect, IPsec | only for the whole computer: turn the VPN on as usual |
+| OpenVPN file (.ovpn with everything inside) | macOS and Linux with OpenVPN 2.7 or newer |
+| Cisco AnyConnect profile or VPN address, GlobalProtect, Pulse, Fortinet | macOS and Linux with OpenConnect |
+| IPsec, on Windows also OpenVPN and AnyConnect | only for the whole computer: turn the VPN on as usual |
 
+- If OpenConnect or OpenVPN is missing, Schrumbi offers {ui:Installieren} with Homebrew; otherwise {ui:Anleitung öffnen} leads to the instructions.
+- If your university asks for a code, the question is in the window. The code is never saved. Next time the university asks again, then {ui:Code eingeben} helps.
+- If Schrumbi cannot check the certificate, it asks once. Only choose {ui:Vertrauen} if the address comes from your university.
+- If your university uses eduVPN, download a WireGuard file from its eduVPN page and drag it in.
 - Keys and passwords are kept protected outside your study folder. The file itself is not copied.
 - The connection is only up while Schrumbi talks to Moodle and closes after a quiet minute.
 - {ui:Verbindung testen} checks it any time, {ui:Entfernen} deletes the access.

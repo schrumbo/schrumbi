@@ -4,17 +4,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Page that tells how to install OpenConnect on a Mac.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const OPENCONNECT_GUIDE_MAC: &str = "https://formulae.brew.sh/formula/openconnect";
 /// Page that tells how to install OpenConnect on Linux.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const OPENCONNECT_GUIDE_LINUX: &str = "https://www.infradead.org/openconnect/packages.html";
 
 /// Page that tells how to install OpenVPN on a Mac.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const OPENVPN_GUIDE_MAC: &str = "https://formulae.brew.sh/formula/openvpn";
 /// Page that tells how to install OpenVPN on Linux.
-#[cfg_attr(not(test), allow(dead_code))]
 pub const OPENVPN_GUIDE_LINUX: &str = "https://openvpn.net/community-downloads/";
 
 /// What was found of OpenConnect or OpenVPN.
@@ -180,13 +176,12 @@ mod run {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn install(brew: &Path, program: Program) -> io::Result<()> {
+    pub fn install(brew: &Path, program: Program, verb: &str) -> io::Result<()> {
         if crate::core::drive::fenced("install", program.name()) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "installing is fenced"));
         }
         let mut command = Command::new(brew);
-        command.args(["install", program.name()]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
+        command.args([verb, program.name()]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
         let (status, text) = capture(&mut command, None)?;
         if status.is_some_and(|s| s.success()) {
             return Ok(());
@@ -223,26 +218,40 @@ pub(crate) fn probe_openvpn(path: &Path) -> Found {
     run::probe(run::Program::OpenVpn, path)
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-/// Installs OpenConnect with Homebrew and waits for it; the error is the last line `brew` printed.
-pub fn install_openconnect(brew: &Path) -> io::Result<()> {
+/// Homebrew, when it is there to install or update the programs.
+pub fn homebrew() -> Option<PathBuf> {
     #[cfg(unix)]
-    return run::install(brew, run::Program::OpenConnect);
+    return run::brew();
     #[cfg(not(unix))]
-    {
-        let _ = brew;
-        Err(io::Error::new(io::ErrorKind::Unsupported, "no Homebrew here"))
-    }
+    None
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+/// Installs OpenConnect with Homebrew and waits for it; the error is the last line `brew` printed.
+pub fn install_openconnect(brew: &Path) -> io::Result<()> {
+    brew_run(brew, true, "install")
+}
+
 /// Installs OpenVPN with Homebrew and waits for it; the error is the last line `brew` printed.
 pub fn install_openvpn(brew: &Path) -> io::Result<()> {
+    brew_run(brew, false, "install")
+}
+
+/// Updates OpenConnect with Homebrew and waits for it; the error is the last line `brew` printed.
+pub fn upgrade_openconnect(brew: &Path) -> io::Result<()> {
+    brew_run(brew, true, "upgrade")
+}
+
+/// Updates OpenVPN with Homebrew and waits for it; the error is the last line `brew` printed.
+pub fn upgrade_openvpn(brew: &Path) -> io::Result<()> {
+    brew_run(brew, false, "upgrade")
+}
+
+fn brew_run(brew: &Path, connect: bool, verb: &str) -> io::Result<()> {
     #[cfg(unix)]
-    return run::install(brew, run::Program::OpenVpn);
+    return run::install(brew, if connect { run::Program::OpenConnect } else { run::Program::OpenVpn }, verb);
     #[cfg(not(unix))]
     {
-        let _ = brew;
+        let _ = (brew, connect, verb);
         Err(io::Error::new(io::ErrorKind::Unsupported, "no Homebrew here"))
     }
 }
