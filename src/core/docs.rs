@@ -48,6 +48,7 @@ pages! {
     "semester", "table", Study;
     "abgaben", "calendar-check", Study;
     "ablegen", "inbox", Study;
+    "moodle", "cloud-download", Study;
     "notizen", "book-open", Notes;
     "markdown", "file-text", Notes;
     "karten", "layers", Notes;

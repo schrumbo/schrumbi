@@ -1100,6 +1100,7 @@ fn context(lib: &Library) -> Value {
         Route::Notes => "notes".to_string(),
         Route::Graph => "graph".to_string(),
         Route::Cards => "cards".to_string(),
+        Route::Moodle => "moodle".to_string(),
     };
     let module = match lib.route() {
         Route::Module(id) => lib.module_by_id(id),

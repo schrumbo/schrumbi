@@ -12,6 +12,7 @@ pub enum ShortcutAction {
     GoInbox,
     GoNotes,
     GoCards,
+    GoMoodle,
     GoForward,
     ShowGraph,
     GoModule1,
@@ -113,13 +114,14 @@ fn s(key: &str, command: bool, shift: bool, option: bool, control: bool) -> Shor
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 73] = [
+    pub const ALL: [ShortcutAction; 74] = [
         Self::GoToday,
         Self::GoGrid,
         Self::GoRecord,
         Self::GoInbox,
         Self::GoNotes,
         Self::GoCards,
+        Self::GoMoodle,
         Self::GoModule1,
         Self::GoModule2,
         Self::GoModule3,
@@ -198,6 +200,7 @@ impl ShortcutAction {
             Self::GoInbox => "goInbox",
             Self::GoNotes => "goNotes",
             Self::GoCards => "goCards",
+            Self::GoMoodle => "goMoodle",
             Self::GoForward => "goForward",
             Self::ShowGraph => "showGraph",
             Self::GoModule1 => "goModule1",
@@ -278,7 +281,7 @@ impl ShortcutAction {
 
     pub fn group(self) -> Group {
         match self {
-            Self::GoToday | Self::GoGrid | Self::GoRecord | Self::GoInbox | Self::GoNotes | Self::GoCards | Self::GoForward | Self::GoModule1 | Self::GoModule2 | Self::GoModule3 | Self::GoBack => Group::Navigation,
+            Self::GoToday | Self::GoGrid | Self::GoRecord | Self::GoInbox | Self::GoNotes | Self::GoCards | Self::GoMoodle | Self::GoForward | Self::GoModule1 | Self::GoModule2 | Self::GoModule3 | Self::GoBack => Group::Navigation,
             Self::ShowGraph | Self::ToggleFullscreen => Group::View,
             Self::Sync | Self::DailyNote | Self::OpenInObsidian | Self::QuickOpen | Self::SearchFiles | Self::OpenOtherWorkspace | Self::NewEntry | Self::NewFile | Self::ToggleInspector | Self::ToggleAi | Self::Refresh => Group::General,
             Self::CloseTab | Self::ReopenTab | Self::NextTab | Self::PreviousTab | Self::TogglePreview | Self::SplitPreview | Self::ExportPdf | Self::FindInNote | Self::RenameNote | Self::ToggleLive | Self::MarkText | Self::RotatePagesLeft | Self::RotatePagesRight | Self::MovePagesUp | Self::MovePagesDown | Self::DeletePages | Self::InsertPdf | Self::PenTool | Self::EraserTool | Self::NoteTool | Self::ExportMarkedPdf | Self::PageList | Self::NoteOnSelection | Self::SelectTool | Self::MarkList | Self::InkBlack | Self::InkRed | Self::InkBlue | Self::InkGreen | Self::InkThin | Self::InkThick => Group::Documents,
@@ -307,6 +310,7 @@ impl ShortcutAction {
             Self::GoInbox => "Inbox",
             Self::GoNotes => "Notizen",
             Self::GoCards => "Karten",
+            Self::GoMoodle => "Moodle",
             Self::GoForward => "Vorwärts",
             Self::ShowGraph => "Graph zeigen",
             Self::GoModule1 => "Modul 1",
@@ -410,6 +414,7 @@ impl ShortcutAction {
             Self::GoInbox => s("4", true, false, false, false),
             Self::GoNotes => s("5", true, false, false, false),
             Self::GoCards => s("6", true, false, false, false),
+            Self::GoMoodle => s("d", true, true, false, false),
             Self::GoForward => s("-", false, true, false, true),
             Self::ShowGraph => s("g", true, false, false, false),
             Self::GoModule1 => s("7", true, false, false, false),
@@ -876,7 +881,7 @@ mod tests {
     fn navigation_lists_pages_modules_then_history() {
         let nav: Vec<ShortcutAction> = ShortcutAction::ALL.into_iter().filter(|a| a.group() == Group::Navigation).collect();
         use ShortcutAction::*;
-        assert_eq!(nav, vec![GoToday, GoGrid, GoRecord, GoInbox, GoNotes, GoCards, GoModule1, GoModule2, GoModule3, GoBack, GoForward]);
+        assert_eq!(nav, vec![GoToday, GoGrid, GoRecord, GoInbox, GoNotes, GoCards, GoMoodle, GoModule1, GoModule2, GoModule3, GoBack, GoForward]);
     }
 
     #[test]

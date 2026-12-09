@@ -22,6 +22,7 @@ pub mod library;
 pub mod live_text;
 pub mod markdown;
 pub mod model;
+pub mod moodle;
 pub mod natural_date;
 pub mod naming;
 pub mod next_action;

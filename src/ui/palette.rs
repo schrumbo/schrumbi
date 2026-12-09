@@ -114,6 +114,7 @@ fn commands(cx: &App) -> Vec<Command> {
         add(&go, S::GoInbox.label(), "inbox", keys(S::GoInbox), Run::Action(Box::new(app::GoInbox)));
         add(&go, S::GoNotes.label(), "book-open", keys(S::GoNotes), Run::Action(Box::new(app::GoNotes)));
         add(&go, S::GoCards.label(), "layers", keys(S::GoCards), Run::Action(Box::new(app::GoCards)));
+        add(&go, S::GoMoodle.label(), "cloud-download", keys(S::GoMoodle), Run::Action(Box::new(app::GoMoodle)));
         add(&cards, tr("Neue Karte…"), "plus", None, Run::InWindow(super::cards_page::new_card));
         add(&cards, tr("Karten lernen"), "graduation-cap", None, Run::Call(Rc::new(|cx| {
             act(cx, |l| {

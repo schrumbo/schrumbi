@@ -286,6 +286,12 @@ pub struct Prefs {
     /// The user chose how notes are written; the setup list no longer asks.
     pub note_editor_chosen: bool,
     pub ai: AiPrefs,
+    /// New files from Moodle go straight into their module's folder instead of the Inbox.
+    pub moodle_sort: bool,
+    /// The Moodle tab was opened once, so the sidebar keeps showing it.
+    pub moodle_seen: bool,
+    /// Moodle courses the user folded (`true`) or unfolded (`false`) against their default, by course id.
+    pub moodle_folded: BTreeMap<String, bool>,
 }
 
 impl Default for Prefs {
@@ -363,6 +369,9 @@ impl Default for Prefs {
             launches: 0,
             note_editor_chosen: false,
             ai: AiPrefs::default(),
+            moodle_sort: false,
+            moodle_seen: false,
+            moodle_folded: BTreeMap::new(),
         }
     }
 }

@@ -42,6 +42,7 @@ pub enum Route {
     Notes,
     Graph,
     Cards,
+    Moodle,
 }
 
 /// What the details column beside a page is about. Each kind remembers on its own whether it is kept open.
@@ -71,7 +72,7 @@ impl Route {
             Route::Doc(_) => Some(InspectorKind::Document),
             Route::Graph => Some(InspectorKind::Graph),
             Route::Today | Route::Grid | Route::Module(_) => Some(InspectorKind::Assignments),
-            Route::Inbox | Route::Search | Route::Record | Route::Notes | Route::Cards => None,
+            Route::Inbox | Route::Search | Route::Record | Route::Notes | Route::Cards | Route::Moodle => None,
         }
     }
 }
@@ -119,6 +120,8 @@ pub enum Change {
     CalendarSource { root: String, url: Option<String> },
     /// Makes a folder, or removes it while it is empty; a folder with anything in it stays.
     Folder { path: PathBuf, exists: bool },
+    /// Puts back what Schrumbi remembered about files loaded from Moodle; `None` forgets an entry.
+    Moodle(Vec<(String, Option<super::moodle::record::Got>)>),
 }
 
 /// What one undo or redo reverts.
@@ -2880,7 +2883,7 @@ impl Library {
         let (mut inverse, mut failed) = (Vec::new(), Vec::new());
         let mut changes = step.changes.into_iter().rev();
         while let Some(change) = changes.next() {
-            if !matches!(change, Change::State(_) | Change::Config(_) | Change::Highlights { .. } | Change::Cards { .. } | Change::CalendarSource { .. }) {
+            if !matches!(change, Change::State(_) | Change::Config(_) | Change::Highlights { .. } | Change::Cards { .. } | Change::CalendarSource { .. } | Change::Moodle(_)) {
                 self.notes_touched = true;
             }
             match self.apply_change(change.clone()) {
@@ -3020,6 +3023,7 @@ impl Library {
                     let _ = std::fs::remove_dir(&path);
                     Change::Folder { path, exists: true }
                 }
+                Change::Moodle(entries) => Change::Moodle(super::moodle::record::put(entries)),
             })
         })();
         match result {
@@ -4179,6 +4183,39 @@ impl Library {
         }
     }
 
+    /// The folder files wait in until they are filed.
+    pub fn inbox_folder(&self) -> Option<PathBuf> {
+        Some(self.root.as_ref()?.join(&self.config.as_ref()?.inbox))
+    }
+
+    /// Where course material of a module goes: its material folder, else the module folder; `None` when that does not exist and may not be made.
+    pub fn material_folder(&self, module_id: &str) -> Option<PathBuf> {
+        let (root, config) = (self.root.as_ref()?, self.config.as_ref()?);
+        let module = config.module(module_id)?;
+        if module.folder.trim().is_empty() {
+            return None;
+        }
+        let base = root.join(&module.folder);
+        if let Some(sub) = Self::material_subfolders(&base).into_iter().next() {
+            return Some(sub);
+        }
+        (base.is_dir() || config.create_folders).then_some(base)
+    }
+
+    /// Takes files loaded from Moodle in as one undoable step: undo puts them in the trash and lets them show as new again.
+    pub fn take_downloads(&mut self, files: Vec<PathBuf>, remembered: Vec<(String, Option<super::moodle::record::Got>)>, message: String) {
+        if files.is_empty() && remembered.is_empty() {
+            return;
+        }
+        let mut changes: Vec<Change> = files.into_iter().map(Change::Trash).collect();
+        if !remembered.is_empty() {
+            changes.push(Change::Moodle(remembered));
+        }
+        self.refresh();
+        self.sync_soon = true;
+        self.commit(message, "cloud-download", changes);
+    }
+
     // MARK: Documents
 
     pub fn ics(&self) -> Option<String> {
@@ -4920,7 +4957,7 @@ fn crosses_devices(e: &std::io::Error) -> bool {
 
 /// Moves without ever replacing what is at `to`; copies only between disks, where a rename cannot work.
 /// A failed move leaves the original in place and no copy behind, unless the original lost files on the way.
-fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     if std::fs::symlink_metadata(to).is_ok() && !same_file(from, to) {
         return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
     }

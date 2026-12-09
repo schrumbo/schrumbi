@@ -36,6 +36,8 @@ pub struct Pages {
     shown_route: Option<(Route, std::time::Instant)>,
     graph_page: Option<Entity<super::graph_view::GraphView>>,
     cards_page: Option<Entity<super::cards_page::CardsPage>>,
+    moodle_page: Option<Entity<super::moodle_page::MoodlePage>>,
+    moodle_shown: bool,
     cards_shown: bool,
     split_share: f32,
     shown_doc: Option<std::path::PathBuf>,
@@ -142,6 +144,8 @@ impl Pages {
             shown_route: Some((lib.read(cx).route().clone(), std::time::Instant::now())),
             graph_page: None,
             cards_page: None,
+            moodle_page: None,
+            moodle_shown: false,
             cards_shown: false,
             split_share: crate::core::prefs::get().split_share,
             shown_doc: None,
@@ -702,6 +706,9 @@ impl Render for Pages {
         if !matches!(route, Route::Cards) {
             self.cards_shown = false;
         }
+        if !matches!(route, Route::Moodle) {
+            self.moodle_shown = false;
+        }
         let mut fields = std::mem::take(&mut self.fields);
         let body: AnyElement = match route {
             Route::Grid => div().relative().size_full().child(div().id("grid-scroll").size_full().overflow_y_scroll().track_scroll(&self.grid.scroll).child(grid::render(lib.read(cx), &self.grid, width, view, &t))).vertical_scrollbar(&self.grid.scroll).into_any_element(),
@@ -738,6 +745,14 @@ impl Render for Pages {
             Route::Cards => {
                 let page = self.cards_page.get_or_insert_with(|| cx.new(|cx| super::cards_page::CardsPage::new(window, cx))).clone();
                 if !std::mem::replace(&mut self.cards_shown, true) {
+                    let focus = page.clone();
+                    window.on_next_frame(move |window, cx| focus.update(cx, |p, cx| p.take_focus(window, cx)));
+                }
+                page.into_any_element()
+            }
+            Route::Moodle => {
+                let page = self.moodle_page.get_or_insert_with(|| cx.new(|cx| super::moodle_page::MoodlePage::new(window, cx))).clone();
+                if !std::mem::replace(&mut self.moodle_shown, true) {
                     let focus = page.clone();
                     window.on_next_frame(move |window, cx| focus.update(cx, |p, cx| p.take_focus(window, cx)));
                 }
