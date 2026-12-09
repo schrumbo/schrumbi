@@ -88,12 +88,36 @@ pub fn put(entries: Vec<(String, Option<Got>)>) -> Vec<(String, Option<Got>)> {
             (key, old)
         })
         .collect();
-    GENERATION.fetch_add(1, Ordering::Relaxed);
-    if let Some(path) = file() {
-        let _ = path.parent().map(std::fs::create_dir_all);
-        if let Ok(bytes) = serde_json::to_vec(&*record) {
-            let _ = super::super::note_buffer::write_atomic(&path, &bytes);
+    save(&record);
+    before
+}
+
+/// Follows files the user moved or renamed inside Schrumbi, so "Öffnen" still finds them.
+pub fn moved(from: &Path, to: &Path) {
+    let mut record = RECORD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut changed = false;
+    for got in record.files.values_mut() {
+        if let Ok(rest) = got.path.strip_prefix(from) {
+            got.path = if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) };
+            changed = true;
         }
     }
-    before
+    if changed {
+        save(&record);
+    }
+}
+
+static WRITER: Mutex<()> = Mutex::new(());
+
+fn save(record: &Record) {
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    let (Some(path), Ok(bytes)) = (file(), serde_json::to_vec(record)) else { return };
+    std::thread::spawn(move || {
+        let _turn = WRITER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if GENERATION.load(Ordering::Relaxed) != generation {
+            return;
+        }
+        let _ = path.parent().map(std::fs::create_dir_all);
+        let _ = super::super::note_buffer::write_atomic(&path, &bytes);
+    });
 }

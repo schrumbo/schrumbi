@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -14,6 +14,7 @@ use gpui_kit::*;
 use super::motion::{Soft, chevron, spinner};
 use super::state::{self, act};
 use super::theme::{Theme, control, font, iconsize, radius, space};
+use super::theme::moodle as metrics;
 use super::widgets::*;
 use crate::core::i18n::{tr, trf};
 use crate::core::library::{self, Library};
@@ -65,12 +66,15 @@ impl Row {
 }
 
 /// A running bulk download.
+type Arrived = Arc<Mutex<Vec<(Arc<str>, PathBuf)>>>;
+
 struct Bulk {
     total: usize,
     bytes: u64,
     done: Arc<AtomicUsize>,
     loaded: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
+    arrived: Arrived,
 }
 
 struct Setup {
@@ -85,6 +89,7 @@ struct Setup {
     guessed: bool,
     clear: bool,
     prefill: Option<String>,
+    focus_page: bool,
 }
 
 /// The Moodle tab: new files from the user's courses, ready to drop into the Inbox or straight into a module.
@@ -114,6 +119,10 @@ pub struct MoodlePage {
     bulk: Option<Bulk>,
     confirm: Option<(Vec<Arc<str>>, bool)>,
     failed: Vec<Arc<str>>,
+    cancel_refresh: Arc<AtomicBool>,
+    arrived: HashMap<Arc<str>, PathBuf>,
+    done: usize,
+    focus_field: bool,
     opened: i64,
     _subs: Vec<Subscription>,
 }
@@ -136,6 +145,9 @@ fn size_label(bytes: u64) -> String {
 
 fn ago(at: i64) -> String {
     let now = chrono::Local::now();
+    if (0..60).contains(&(now.timestamp() - at)) {
+        return tr("gerade eben");
+    }
     match chrono::DateTime::from_timestamp(at, 0) {
         Some(t) if at > 0 => crate::core::day::countdown(t.with_timezone(&chrono::Local), now),
         _ => String::new(),
@@ -195,6 +207,73 @@ fn present_keys(files: &[RemoteFile], keys: &[Arc<str>], targets: &HashMap<i64, 
         .collect()
 }
 
+type Outcome = (Arc<str>, RemoteFile, Result<PathBuf, Error>);
+
+/// Remembers what arrived and makes it one undo step, also when the page is gone by then.
+fn commit_downloads(results: Vec<Outcome>, unmapped: bool, inbox: Option<PathBuf>, cx: &mut App) -> (Vec<Arc<str>>, Option<Error>) {
+    let now = chrono::Utc::now().timestamp();
+    let (mut entries, mut paths, mut failed, mut problem) = (Vec::new(), Vec::new(), Vec::new(), None);
+    let mut first: Option<PathBuf> = None;
+    for (key, file, result) in results {
+        match result {
+            Ok(path) => {
+                if first.is_none() {
+                    first = Some(path.clone());
+                }
+                let settled = path.parent().and_then(|d| dunce::canonicalize(d).ok()).zip(path.file_name()).map_or_else(|| path.clone(), |(d, n)| d.join(n));
+                entries.push((key.to_string(), Some(Got { modified: file.modified, size: file.size, path: settled, at: now, hidden: false })));
+                paths.push(path);
+            }
+            Err(Error::Cancelled) => {}
+            Err(e) => {
+                if e.needs_login() {
+                    problem = Some(e);
+                }
+                failed.push(key);
+            }
+        }
+    }
+    let count = paths.len();
+    if count > 0 {
+        let previous = record::put(entries);
+        let message = match first.filter(|_| count == 1) {
+            Some(path) => {
+                let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                trf("„%@“ %@", &[&name, &place_label(&path, inbox.as_deref())])
+            }
+            None if unmapped => format!("{} · {}", trf("%@ Dateien geladen", &[&count.to_string()]), tr("Kurse ohne Modul in der Inbox")),
+            None => trf("%@ Dateien geladen", &[&count.to_string()]),
+        };
+        act(cx, |l| l.take_downloads(paths, previous, message));
+    }
+    (failed, problem)
+}
+
+thread_local! {
+    static PAGE: std::cell::RefCell<Option<WeakEntity<MoodlePage>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn place_label(path: &Path, inbox: Option<&Path>) -> String {
+    let parent = path.parent();
+    if parent.is_some() && parent == inbox {
+        tr("Liegt in der Inbox")
+    } else {
+        trf("Liegt in %@", &[&parent.and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()])
+    }
+}
+
+/// Runs `f` on the Moodle page, if it was opened; for palette commands.
+pub fn with_page(cx: &mut App, f: impl FnOnce(&mut MoodlePage, &mut Context<MoodlePage>)) {
+    if let Some(page) = PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)) {
+        page.update(cx, f);
+    }
+}
+
+/// Whether the Moodle page is open and someone is signed in.
+pub fn signed_in(cx: &App) -> bool {
+    PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)).is_some_and(|page| page.read(cx).account.is_some())
+}
+
 impl MoodlePage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let lib = state::lib(cx).read(cx);
@@ -219,7 +298,7 @@ impl MoodlePage {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             account: account::load(),
-            setup: Setup { address, user, password, key, with_key: false, busy: false, error: None, rejected: false, guessed: guess.is_some() && mock.is_none(), clear: false, prefill: None },
+            setup: Setup { address, user, password, key, with_key: false, busy: false, error: None, rejected: false, guessed: guess.is_some() && mock.is_none(), clear: false, prefill: None, focus_page: false },
             listing: None,
             keys: Arc::new(Vec::new()),
             present: Arc::new(HashSet::new()),
@@ -241,9 +320,14 @@ impl MoodlePage {
             bulk: None,
             confirm: None,
             failed: Vec::new(),
+            cancel_refresh: Arc::new(AtomicBool::new(false)),
+            arrived: HashMap::new(),
+            done: 0,
+            focus_field: false,
             opened: chrono::Utc::now().timestamp(),
             _subs: subs,
         };
+        PAGE.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
         page.update_targets(cx);
         page.start(cx);
         page
@@ -254,7 +338,16 @@ impl MoodlePage {
         if self.account.is_some() {
             window.focus(&self.focus, cx);
         } else {
-            let field = if self.setup.with_key { self.setup.key.clone() } else if self.setup.address.read(cx).value().is_empty() { self.setup.address.clone() } else { self.setup.user.clone() };
+            let s = &self.setup;
+            let field = if s.address.read(cx).value().is_empty() {
+                s.address.clone()
+            } else if s.with_key {
+                s.key.clone()
+            } else if s.user.read(cx).value().trim().is_empty() {
+                s.user.clone()
+            } else {
+                s.password.clone()
+            };
             field.update(cx, |f, cx| f.focus(window, cx));
         }
     }
@@ -313,7 +406,8 @@ impl MoodlePage {
         self.rebuild();
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    /// Asks Moodle for the current list of files.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let (Some(account), Some(site)) = (self.account.clone(), self.site()) else { return };
         if self.loading {
             return;
@@ -321,9 +415,11 @@ impl MoodlePage {
         self.loading = true;
         self.update_targets(cx);
         let (targets, inbox) = (self.targets.clone(), self.inbox.clone());
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel_refresh = cancel.clone();
+        let asked = (account.site.clone(), account.token.clone());
         let task = cx.background_spawn(async move {
-            let listing = Client::new(site.clone(), account.token).listing(&AtomicBool::new(false))?;
-            moodle::save_cache(&listing);
+            let listing = Client::new(site.clone(), account.token).listing(&cancel)?;
             let keys: Vec<Arc<str>> = listing.files.iter().map(|f| Arc::from(f.key(&site.key()))).collect();
             let present = present_keys(&listing.files, &keys, &targets, inbox.as_deref());
             Ok::<_, Error>((listing, keys, present))
@@ -332,11 +428,18 @@ impl MoodlePage {
             let result = task.await;
             let _ = page.update(cx, |p, cx| {
                 p.loading = false;
+                if p.account.as_ref().map(|a| (a.site.clone(), a.token.clone())) != Some(asked) {
+                    p.refresh(cx);
+                    return;
+                }
                 match result {
                     Ok((listing, keys, present)) => {
                         p.problem = None;
+                        let saved = listing.clone();
+                        cx.background_spawn(async move { moodle::save_cache(&saved) }).detach();
                         p.apply(listing, keys, present);
                     }
+                    Err(Error::Cancelled) => {}
                     Err(e) => p.problem = Some(e),
                 }
                 cx.notify();
@@ -357,22 +460,22 @@ impl MoodlePage {
         let mut states = Vec::with_capacity(listing.files.len());
         record::with(|r| {
             for (f, key) in listing.files.iter().zip(self.keys.iter()) {
+                if let Some(path) = self.arrived.get(key) {
+                    states.push((State::Done, Some(SharedString::from(place_label(path, inbox.as_deref())))));
+                    continue;
+                }
                 let state = match r.seen(key, f, self.present.contains(key)) {
                     Seen::New => (State::New, None),
                     Seen::Newer => (State::Newer, None),
                     Seen::Got => match r.files.get(key.as_ref()) {
-                        Some(g) if g.at >= opened && !g.hidden && !g.path.as_os_str().is_empty() => {
-                            let parent = g.path.parent();
-                            let place = if parent.is_some() && parent == inbox.as_deref() { tr("Liegt in der Inbox") } else { trf("Liegt in %@", &[&parent.and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()]) };
-                            (State::Done, Some(SharedString::from(place)))
-                        }
+                        Some(g) if g.at >= opened && !g.hidden && !g.path.as_os_str().is_empty() => (State::Done, Some(SharedString::from(place_label(&g.path, inbox.as_deref())))),
                         _ => (State::Got, None),
                     },
                 };
                 states.push(state);
             }
         });
-        let (mut waiting, mut waiting_bytes, mut got) = (0, 0, 0);
+        let (mut waiting, mut waiting_bytes, mut got, mut done) = (0, 0, 0, 0);
         let mut groups: BTreeMap<i64, Vec<usize>> = BTreeMap::new();
         for (i, (state, _)) in states.iter().enumerate() {
             match state {
@@ -381,7 +484,7 @@ impl MoodlePage {
                     waiting_bytes += listing.files[i].size;
                 }
                 State::Got => got += 1,
-                State::Done => {}
+                State::Done => done += 1,
             }
             if *state != State::Got || self.show_got {
                 groups.entry(listing.files[i].course).or_default().push(i);
@@ -397,12 +500,13 @@ impl MoodlePage {
         let mut rows = Vec::new();
         for (course, files) in ordered {
             let target = self.targets.get(&course);
-            let course_name = names.get(&course).map_or_else(|| trf("Kurs %@", &[&course.to_string()]), |n| (*n).to_string());
+            let course_name = names.get(&course).filter(|n| !n.trim().is_empty()).map_or_else(|| trf("Kurs %@", &[&course.to_string()]), |n| (*n).to_string());
             let open = !folded.get(&course.to_string()).copied().unwrap_or_else(|| target.is_none());
             let count = files.iter().filter(|i| matches!(states[**i].0, State::New | State::Newer)).count();
+            let new = if count == 1 { tr("1 neue Datei") } else { trf("%@ neue Dateien", &[&count.to_string()]) };
             let (title, detail) = match target {
-                Some(t) => (t.title.clone(), SharedString::from(course_name)),
-                None => (SharedString::from(course_name), SharedString::from(if count == 1 { tr("1 neue Datei") } else { trf("%@ neue Dateien", &[&count.to_string()]) })),
+                Some(t) => (t.title.clone(), SharedString::from(format!("{course_name} · {new}"))),
+                None => (SharedString::from(course_name), SharedString::from(new)),
             };
             rows.push(Row::Course { course, title, detail, color: target.map(|t| t.color.clone()), open, waiting: count });
             if open {
@@ -421,6 +525,7 @@ impl MoodlePage {
         self.waiting = waiting;
         self.waiting_bytes = waiting_bytes;
         self.got = got;
+        self.done = done;
         let alive: HashSet<&Arc<str>> = rows.iter().filter_map(|r| if let Row::File { key, .. } = r { Some(key) } else { None }).collect();
         self.marked.retain(|k| alive.contains(k));
         self.rows = Arc::new(rows);
@@ -433,6 +538,12 @@ impl MoodlePage {
         });
         keys.sort_by_key(|(m, _)| std::cmp::Reverse(*m));
         keys.into_iter().map(|(_, k)| k).collect()
+    }
+
+    /// Loads every new file, or the selection when several rows are marked.
+    pub fn load_all_new(&mut self, cx: &mut Context<Self>) {
+        let keys = if self.marked.len() > 1 { self.marked.iter().cloned().collect() } else { self.waiting_keys(None) };
+        self.load(keys, Self::sort_default(), false, cx);
     }
 
     fn sort_default() -> bool {
@@ -483,6 +594,7 @@ impl MoodlePage {
                     Ok(account) => {
                         p.account = Some(account);
                         p.setup.clear = true;
+                        p.setup.focus_page = true;
                         p.setup.rejected = false;
                         p.problem = None;
                         p.listing = None;
@@ -491,8 +603,8 @@ impl MoodlePage {
                         p.start(cx);
                     }
                     Err(e) => {
-                        p.setup.rejected |= matches!(e, Error::WrongLogin | Error::KeyInvalid);
-                        p.setup.error = Some(e.message());
+                        p.setup.rejected |= matches!(e, Error::WrongLogin | Error::KeyInvalid | Error::Blocked);
+                        p.setup.error = Some(if with_key && e == Error::KeyInvalid { tr("Dieser Schlüssel passt nicht. Kopiere ihn noch einmal aus Moodle.") } else { e.message() });
                     }
                 }
                 cx.notify();
@@ -502,10 +614,12 @@ impl MoodlePage {
         cx.notify();
     }
 
-    fn sign_out(&mut self, cx: &mut Context<Self>) {
+    /// Forgets the key and the fetched list; downloaded files stay.
+    pub fn sign_out(&mut self, cx: &mut Context<Self>) {
         if let Some(b) = &self.bulk {
             b.cancel.store(true, Ordering::Relaxed);
         }
+        self.cancel_refresh.store(true, Ordering::Relaxed);
         let _ = account::forget();
         self.account = None;
         self.listing = None;
@@ -529,13 +643,18 @@ impl MoodlePage {
         cx.notify();
     }
 
-    fn open_in_browser(&self, url: Option<String>) {
+    /// Opens the Moodle site, or `url` on it, in the browser.
+    pub fn open_in_browser(&self, url: Option<String>) {
         if let Some(url) = url.or_else(|| self.site().map(|s| s.address())) {
             library::open_path(url);
         }
     }
 
     fn load(&mut self, keys: Vec<Arc<str>>, sort: bool, confirmed: bool, cx: &mut Context<Self>) {
+        self.fetch(keys, sort, confirmed, false, cx);
+    }
+
+    fn fetch(&mut self, keys: Vec<Arc<str>>, sort: bool, confirmed: bool, again: bool, cx: &mut Context<Self>) {
         if self.bulk.is_some() || keys.is_empty() {
             return;
         }
@@ -545,9 +664,12 @@ impl MoodlePage {
         let mut unmapped = false;
         record::with(|r| {
             for key in &keys {
-                let Some(&i) = self.index.get(key) else { continue };
-                let file = listing.files[i].clone();
-                let newer = r.seen(key, &file, false) == Seen::Newer;
+                let Some(file) = self.index.get(key).and_then(|i| listing.files.get(*i)).cloned() else { continue };
+                let seen = r.seen(key, &file, self.present.contains(key));
+                if !again && seen == Seen::Got {
+                    continue;
+                }
+                let newer = seen == Seen::Newer;
                 let folder = match self.targets.get(&file.course).and_then(|t| t.folder.clone()) {
                     Some(f) if sort => f,
                     _ => {
@@ -559,19 +681,24 @@ impl MoodlePage {
                 jobs.push((key.clone(), file, folder, name));
             }
         });
+        if jobs.is_empty() {
+            return;
+        }
         let bytes: u64 = jobs.iter().map(|j| j.1.size).sum();
         if !confirmed && (jobs.len() > DIRECT_FILES || bytes > DIRECT_BYTES) {
-            self.confirm = Some((keys, sort));
+            self.confirm = Some((jobs.iter().map(|j| j.0.clone()).collect(), sort));
             cx.notify();
             return;
         }
         self.confirm = None;
         self.failed.retain(|k| !keys.contains(k));
-        let bulk = Bulk { total: jobs.len(), bytes, done: Arc::new(AtomicUsize::new(0)), loaded: Arc::new(AtomicU64::new(0)), cancel: Arc::new(AtomicBool::new(false)) };
-        let (done, loaded, cancel) = (bulk.done.clone(), bulk.loaded.clone(), bulk.cancel.clone());
+        let bulk = Bulk { total: jobs.len(), bytes, done: Arc::new(AtomicUsize::new(0)), loaded: Arc::new(AtomicU64::new(0)), cancel: Arc::new(AtomicBool::new(false)), arrived: Arc::new(Mutex::new(Vec::new())) };
+        let (done, loaded, cancel, arrived) = (bulk.done.clone(), bulk.loaded.clone(), bulk.cancel.clone(), bulk.arrived.clone());
         self.bulk = Some(bulk);
         let task = cx.background_spawn(async move {
             let client = Client::new(site, account.token);
+            let folders: BTreeSet<PathBuf> = jobs.iter().map(|j| j.2.clone()).collect();
+            folders.iter().for_each(|f| moodle::sweep_parts(f));
             let mut results = Vec::new();
             for (key, file, folder, name) in jobs {
                 if cancel.load(Ordering::Relaxed) {
@@ -582,6 +709,9 @@ impl MoodlePage {
                 loaded.store(before + file.size, Ordering::Relaxed);
                 done.fetch_add(1, Ordering::Relaxed);
                 let stop = matches!(result, Err(Error::KeyInvalid | Error::Cancelled));
+                if let Ok(path) = &result {
+                    arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((key.clone(), path.clone()));
+                }
                 results.push((key, file, result));
                 if stop {
                     break;
@@ -593,6 +723,11 @@ impl MoodlePage {
             loop {
                 cx.background_executor().timer(Duration::from_millis(150)).await;
                 let running = page.update(cx, |p, cx| {
+                    let fresh: Vec<(Arc<str>, PathBuf)> = p.bulk.as_ref().map(|b| std::mem::take(&mut *b.arrived.lock().unwrap_or_else(std::sync::PoisonError::into_inner))).unwrap_or_default();
+                    if !fresh.is_empty() {
+                        p.arrived.extend(fresh);
+                        p.rebuild();
+                    }
                     cx.notify();
                     p.bulk.is_some()
                 });
@@ -602,46 +737,26 @@ impl MoodlePage {
             }
         })
         .detach();
+        let inbox_now = Some(inbox);
         cx.spawn(async move |page, cx| {
             let results = task.await;
-            let _ = page.update(cx, |p, cx| p.finish(results, unmapped, cx));
+            cx.update(|cx| {
+                let (failed, problem) = commit_downloads(results, unmapped, inbox_now, cx);
+                if let Some(page) = page.upgrade() {
+                    page.update(cx, |p, cx| p.finish(failed, problem, cx));
+                }
+            });
         })
         .detach();
         cx.notify();
     }
 
-    fn finish(&mut self, results: Vec<(Arc<str>, RemoteFile, Result<PathBuf, Error>)>, unmapped: bool, cx: &mut Context<Self>) {
+    fn finish(&mut self, failed: Vec<Arc<str>>, problem: Option<Error>, cx: &mut Context<Self>) {
         self.bulk = None;
-        let now = chrono::Utc::now().timestamp();
-        let mut entries = Vec::new();
-        let mut paths = Vec::new();
-        let mut first_name = String::new();
-        for (key, file, result) in results {
-            match result {
-                Ok(path) => {
-                    if first_name.is_empty() {
-                        first_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    }
-                    entries.push((key.to_string(), Some(Got { modified: file.modified, size: file.size, path: path.clone(), at: now, hidden: false })));
-                    paths.push(path);
-                }
-                Err(Error::Cancelled) => {}
-                Err(e) => {
-                    if e.needs_login() {
-                        self.problem = Some(e);
-                    }
-                    self.failed.push(key);
-                }
-            }
-        }
-        let count = paths.len();
-        if count > 0 {
-            let previous = record::put(entries);
-            let mut message = if count == 1 { trf("„%@“ geladen", &[&first_name]) } else { trf("%@ Dateien geladen", &[&count.to_string()]) };
-            if unmapped {
-                message = format!("{message} · {}", tr("Kurse ohne Modul landen in der Inbox"));
-            }
-            act(cx, |l| l.take_downloads(paths, previous, message));
+        self.arrived.clear();
+        self.failed.extend(failed);
+        if problem.is_some() {
+            self.problem = problem;
         }
         self.rebuild();
         cx.notify();
@@ -691,7 +806,7 @@ impl MoodlePage {
                         act(cx, |l| l.open_file(&path));
                     }
                 } else {
-                    self.load(vec![key], Self::sort_default() != other, false, cx);
+                    act(cx, |l| l.notify(tr("Die Datei liegt nicht mehr dort, wo sie geladen wurde."), "file-question", None, None));
                 }
             }
         }
@@ -722,9 +837,9 @@ impl MoodlePage {
             }
             self.anchor = Some(i);
         } else if modifiers.shift {
-            let from = self.anchor.or_else(|| self.selected.as_ref().and_then(|k| self.row_index(k))).unwrap_or(i);
+            let from = self.anchor.or_else(|| self.selected.as_ref().and_then(|k| self.row_index(k))).unwrap_or(i).min(self.rows.len().saturating_sub(1));
             let (a, b) = (from.min(i), from.max(i));
-            self.marked = self.rows[a..=b].iter().filter_map(|r| if let Row::File { key, .. } = r { Some(key.clone()) } else { None }).collect();
+            self.marked = self.rows.get(a..=b).unwrap_or_default().iter().filter_map(|r| if let Row::File { key, .. } = r { Some(key.clone()) } else { None }).collect();
         } else {
             self.marked.clear();
             self.anchor = Some(i);
@@ -734,7 +849,7 @@ impl MoodlePage {
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) || self.account.is_none() {
+        if !self.focus.contains_focused(window, cx) || self.account.is_none() {
             return;
         }
         let key = e.keystroke.key.as_str();
@@ -750,11 +865,43 @@ impl MoodlePage {
         }
         let current = self.selected.as_ref().and_then(|k| self.row_index(k));
         let last = self.rows.len().saturating_sub(1);
+        let step = |i: usize, down: bool, by: usize| if down { (i + by).min(last) } else { i.saturating_sub(by) };
         match key {
-            "down" => self.select_at(current.map_or(0, |i| (i + 1).min(last)), cx),
-            "up" => self.select_at(current.map_or(0, |i| i.saturating_sub(1)), cx),
+            "down" | "up" | "pagedown" | "pageup" | "home" | "end" => {
+                let target = match key {
+                    "home" => 0,
+                    "end" => last,
+                    "pagedown" | "pageup" => current.map_or(0, |i| step(i, key == "pagedown", 10)),
+                    _ => current.map_or(0, |i| step(i, key == "down", 1)),
+                };
+                if m.shift {
+                    let from = self.anchor.or(current).unwrap_or(target).min(last);
+                    self.anchor = Some(from);
+                    let (a, b) = (from.min(target), from.max(target));
+                    self.marked = self.rows.get(a..=b).unwrap_or_default().iter().filter_map(|r| if let Row::File { key, .. } = r { Some(key.clone()) } else { None }).collect();
+                } else {
+                    self.anchor = Some(target);
+                }
+                self.select_at(target, cx);
+            }
+            "space" => match current.and_then(|i| self.rows.get(i).cloned()) {
+                Some(Row::File { key, .. }) => {
+                    if !self.marked.remove(&key) {
+                        self.marked.insert(key);
+                    }
+                    self.anchor = current;
+                    cx.notify();
+                }
+                Some(Row::Course { course, open, .. }) => self.set_folded(course, !open, cx),
+                Some(Row::More { .. }) => self.toggle_got(cx),
+                None => return,
+            },
             "enter" => match current.and_then(|i| self.rows.get(i).cloned()) {
                 Some(Row::File { key, .. }) => self.primary(key, m.shift, cx),
+                Some(Row::Course { course, .. }) if m.shift => {
+                    let keys = self.waiting_keys(Some(course));
+                    self.load(keys, Self::sort_default(), false, cx);
+                }
                 Some(Row::Course { course, open, .. }) => self.set_folded(course, !open, cx),
                 Some(Row::More { .. }) => self.toggle_got(cx),
                 None => return,
@@ -768,14 +915,22 @@ impl MoodlePage {
                 self.selected = Some(RowKey::Course(course));
                 self.set_folded(course, open, cx);
             }
-            "escape" if !self.marked.is_empty() || self.confirm.is_some() => {
-                self.marked.clear();
-                self.confirm = None;
-                cx.notify();
-            }
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.account.is_none() || (self.marked.is_empty() && self.confirm.is_none() && self.selected.is_none()) {
+            cx.propagate();
+            return;
+        }
+        if self.confirm.take().is_none() && self.marked.is_empty() {
+            self.selected = None;
+        }
+        self.marked.clear();
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     fn toggle_got(&mut self, cx: &mut Context<Self>) {
@@ -787,10 +942,6 @@ impl MoodlePage {
     fn setup_card(&mut self, t: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(address) = self.setup.prefill.take() {
             self.setup.address.update(cx, |s, cx| s.set_value(address, window, cx));
-        }
-        if std::mem::take(&mut self.setup.clear) {
-            self.setup.password.update(cx, |s, cx| s.set_value("", window, cx));
-            self.setup.key.update(cx, |s, cx| s.set_value("", window, cx));
         }
         let s = &self.setup;
         let field = |label: String, input: &Entity<InputState>, hint: Option<String>| {
@@ -806,9 +957,10 @@ impl MoodlePage {
             .rounded(px(radius::CONTROL))
             .bg(t.ink.opacity(0.04))
             .text_size(px(font::CALLOUT))
-            .child(tr("Meldest du dich bei Moodle über die Anmeldeseite deiner Uni an? Dann brauchst du hier einen Schlüssel: in Moodle oben rechts auf dein Profilbild → Einstellungen → Sicherheitsschlüssel, dort den Schlüssel bei „Moodle mobile web service“ kopieren."))
+            .child(div().font_weight(FontWeight::MEDIUM).child(tr("Meldest du dich über die Anmeldeseite deiner Uni an?")))
+            .child(div().child(tr("Dann brauchst du hier einen Schlüssel: in Moodle oben rechts auf dein Profilbild → Einstellungen → Sicherheitsschlüssel, dort den Schlüssel bei „Moodle mobile web service“ kopieren.")))
             .child(
-                div().flex().items_center().gap(px(space::S)).child(Button::new("moodle-keys-page").small().label(tr("Schlüssel-Seite öffnen")).disabled(keys_page.is_none()).on_click(move |_, _, _| {
+                div().flex().items_center().gap(px(space::S)).child(Button::new("moodle-keys-page").small().label(tr("Schlüssel-Seite öffnen")).disabled(keys_page.is_none()).when(keys_page.is_none(), |b| b.tooltip(tr("Gib zuerst die Moodle-Adresse ein"))).on_click(move |_, _, _| {
                     if let Some(url) = &keys_page {
                         library::open_path(url);
                     }
@@ -822,7 +974,7 @@ impl MoodlePage {
         };
         let switch_label = if s.with_key { tr("Mit Benutzername und Passwort anmelden") } else { tr("Ich habe schon einen Schlüssel") };
         let card = div()
-            .w(px(440.))
+            .w(px(metrics::CARD))
             .max_w_full()
             .flex()
             .flex_col()
@@ -835,21 +987,29 @@ impl MoodlePage {
             .child(div().flex().items_center().gap(px(space::S)).child(icon("cloud-download", iconsize::L, t.accent)).child(div().text_size(px(font::TITLE2)).font_weight(FontWeight::BOLD).child(tr("Dateien aus Moodle holen"))))
             .child(div().text_color(t.secondary).child(tr("Schrumbi zeigt dir neue Folien und Übungsblätter aus deinen Kursen und legt sie in deine Ordner.")))
             .child(fields)
-            .children(s.error.clone().map(|e| div().text_size(px(font::CALLOUT)).text_color(t.primary).child(e)))
+            .children(s.error.clone().map(|e| div().flex().items_start().gap(px(space::S)).text_size(px(font::CALLOUT)).child(icon("info", iconsize::S, t.secondary)).child(div().flex_1().min_w_0().child(e))))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(space::M))
                     .child(Button::new("moodle-sign-in").primary().label(tr("Anmelden")).loading(s.busy).disabled(s.busy).on_click(cx.listener(|p, _, _, cx| p.sign_in(cx))))
-                    .child(link_button("moodle-switch", switch_label, t).text_size(px(font::CALLOUT)).on_click(cx.listener(|p, _, window, cx| {
+                    .child(link_button("moodle-switch", switch_label, t).text_size(px(font::CALLOUT)).on_click(cx.listener(|p, _, _, cx| {
                         p.setup.with_key = !p.setup.with_key;
                         p.setup.error = None;
-                        p.take_focus(window, cx);
+                        p.focus_field = true;
                         cx.notify();
                     }))),
             )
-            .when(s.with_key || s.rejected, |d| d.child(sso))
+            .when(s.with_key, |d| d.child(sso))
+            .when(!s.with_key && s.rejected, |d| {
+                d.child(link_button("moodle-sso-hint", tr("Meldest du dich über die Anmeldeseite deiner Uni an?"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(|p, _, _, cx| {
+                    p.setup.with_key = true;
+                    p.setup.error = None;
+                    p.focus_field = true;
+                    cx.notify();
+                })))
+            })
             .when(!s.with_key, |d| d.child(caption(tr("Dein Passwort geht nur einmal an dein Moodle und wird nicht gespeichert. Schrumbi merkt sich nur den Schlüssel, den Moodle zurückgibt."), t)));
         div().id("moodle-setup").size_full().overflow_y_scroll().flex().flex_col().items_center().py(px(space::XXL)).px(px(space::L)).child(card).into_any_element()
     }
@@ -883,7 +1043,7 @@ impl MoodlePage {
                 b.update(cx, |_, cx| cx.notify());
             }))
             .separator()
-            .item(PopupMenuItem::new(tr("Moodle im Browser öffnen")).icon(menu_icon("external-link")).on_click(move |_, _, cx| c.read(cx).open_in_browser(None)))
+            .item(PopupMenuItem::new(tr("In Moodle öffnen")).icon(menu_icon("globe")).on_click(move |_, _, cx| c.read(cx).open_in_browser(None)))
             .item(PopupMenuItem::new(tr("Abmelden")).icon(menu_icon("log-out")).on_click(move |_, _, cx| d.update(cx, Self::sign_out)))
         });
         let refresh = Button::new("moodle-refresh").ghost().small().icon(menu_icon("refresh-cw")).loading(self.loading).disabled(self.loading || self.bulk.is_some()).tooltip(tr("Aktualisieren")).on_click(cx.listener(|p, _, _, cx| p.refresh(cx)));
@@ -895,7 +1055,7 @@ impl MoodlePage {
                 .flex()
                 .items_center()
                 .gap(px(space::M))
-                .child(div().w(px(160.)).child(progress_bar(value, t.accent, t)))
+                .child(div().w(px(metrics::PROGRESS)).child(progress_bar(value, t.accent, t)))
                 .child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).font_features(tabular()).child(trf("%@ von %@ · %@", &[&done.to_string(), &b.total.to_string(), &size_label(loaded)])))
                 .child(Button::new("moodle-cancel").small().label(tr("Abbrechen")).on_click(cx.listener(|p, _, _, cx| {
                     if let Some(b) = &p.bulk {
@@ -905,13 +1065,15 @@ impl MoodlePage {
                 })))
                 .into_any_element()
         } else if let Some((keys, sort)) = self.confirm.clone() {
-            let bytes: u64 = keys.iter().filter_map(|k| self.index.get(k)).filter_map(|i| self.listing.as_ref().map(|l| l.files[*i].size)).sum();
-            let courses: HashSet<i64> = keys.iter().filter_map(|k| self.index.get(k)).filter_map(|i| self.listing.as_ref().map(|l| l.files[*i].course)).collect();
+            let picked: Vec<&RemoteFile> = keys.iter().filter_map(|k| self.index.get(k)).filter_map(|i| self.listing.as_ref().and_then(|l| l.files.get(*i))).collect();
+            let bytes: u64 = picked.iter().map(|f| f.size).sum();
+            let courses: HashSet<i64> = picked.iter().map(|f| f.course).collect();
             div()
+                .flex_1()
                 .flex()
                 .items_center()
                 .gap(px(space::S))
-                .child(div().text_size(px(font::CALLOUT)).child(trf("%@ Dateien aus %@ Kursen, %@ laden?", &[&keys.len().to_string(), &courses.len().to_string(), &size_label(bytes)])))
+                .child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).child(trf("%@ Dateien aus %@ Kursen, %@ laden?", &[&keys.len().to_string(), &courses.len().to_string(), &size_label(bytes)])))
                 .child(Button::new("moodle-confirm").primary().small().label(tr("Laden")).on_click(cx.listener(move |p, _, _, cx| p.load(keys.clone(), sort, true, cx))))
                 .child(Button::new("moodle-confirm-no").small().label(tr("Abbrechen")).on_click(cx.listener(|p, _, _, cx| {
                     p.confirm = None;
@@ -920,7 +1082,7 @@ impl MoodlePage {
                 .into_any_element()
         } else {
             let label = if selection > 1 { trf("Auswahl laden (%@)", &[&selection.to_string()]) } else { tr("Alle neuen laden") };
-            let tip_text = if sort { tr("Legt sie gleich in die Ordner ihrer Module") } else { tr("Legt sie in die Inbox") };
+            let tip_text = if self.waiting == 0 && selection <= 1 { tr("Gerade gibt es nichts Neues") } else if sort { tr("Legt sie gleich in die Ordner ihrer Module") } else { tr("Legt sie in die Inbox") };
             Button::new("moodle-load-all")
                 .primary()
                 .small()
@@ -928,20 +1090,25 @@ impl MoodlePage {
                 .label(label)
                 .disabled(self.waiting == 0 && selection <= 1)
                 .tooltip(tip_text)
-                .on_click(cx.listener(move |p, _, _, cx| {
-                    let keys = if p.marked.len() > 1 { p.marked.iter().cloned().collect() } else { p.waiting_keys(None) };
-                    p.load(keys, Self::sort_default(), false, cx);
-                }))
+                .on_click(cx.listener(|p, _, _, cx| p.load_all_new(cx)))
                 .into_any_element()
         };
-        div().flex_none().flex().items_center().gap(px(space::S)).px(px(space::XL)).pt(px(space::XL)).pb(px(space::L)).child(title).child(refresh).child(action).child(menu).into_any_element()
+        let row = div().flex().items_center().gap(px(space::S)).child(title).child(refresh);
+        let head = div().flex_none().flex().flex_col().gap(px(space::S)).px(px(space::XL)).pt(px(space::XL)).pb(px(space::L));
+        if self.confirm.is_some() && self.bulk.is_none() {
+            head.child(row.child(menu)).child(div().flex().items_center().gap(px(space::S)).p(px(space::S)).rounded(px(radius::CONTROL)).bg(t.ink.opacity(0.04)).child(action)).into_any_element()
+        } else {
+            head.child(row.child(action).child(menu)).into_any_element()
+        }
     }
 
-    fn file_row(row: &Row, i: usize, selected: bool, marked: bool, sort: bool, me: Entity<Self>, t: &Theme) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn file_row(row: &Row, i: usize, selected: bool, marked: bool, sort: bool, busy: bool, me: Entity<Self>, t: &Theme) -> AnyElement {
         let Row::File { key, index, name, meta, state, place, course } = row.clone() else { return div().into_any_element() };
         let quiet = state == State::Got;
         let (m1, m2, m3) = (me.clone(), me.clone(), me.clone());
         let action_tip = match state {
+            State::New | State::Newer if busy => tr("Es wird gerade geladen"),
             State::New | State::Newer => keyed(&if sort { tr("Einsortieren") } else { tr("In die Inbox legen") }, "↵"),
             State::Done => keyed(&tr("Öffnen"), "↵"),
             State::Got => tr("Erneut laden"),
@@ -963,7 +1130,9 @@ impl MoodlePage {
             .cursor_pointer()
             .key_nav()
             .soft(t.ink.opacity(0.08), radius::INNER)
+            .aria_label(action_tip.clone())
             .tooltip(tip(action_tip))
+            .when(busy && matches!(state, State::New | State::Newer), |d| d.opacity(0.4))
             .child(icon(action_icon, iconsize::S, if selected { t.primary } else { t.tertiary }))
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -984,12 +1153,12 @@ impl MoodlePage {
             .gap(px(space::S))
             .cursor_pointer()
             .text_size(px(font::BODY))
-            .when(marked, |d| d.bg(t.accent.opacity(0.18)))
-            .when(selected && !marked, |d| d.bg(t.ink.opacity(0.08)))
-            .when(!selected && !marked, |d| d.soft(t.ink.opacity(0.05), 0.))
+            .when(marked, |d| d.bg(t.accent.opacity(SELECTED_ROW)))
+            .when(selected && !marked, |d| d.bg(t.accent.opacity(SELECTED_ROW * 0.6)))
+            .soft(t.ink.opacity(0.05), 0.)
             .child(file_icon(Path::new(name.as_ref()), iconsize::M))
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(space::S)).child(div().min_w_0().truncate().when(quiet, |d| d.text_color(t.secondary)).child(name)).children(tag))
-            .when(state == State::Done, |d| d.child(icon("check", iconsize::S, t.green_text)).child(caption(place.unwrap_or_default(), t).flex_none().max_w(px(200.)).truncate()))
+            .when(state == State::Done, |d| d.child(icon("check", iconsize::S, t.green_text)).child(caption(place.unwrap_or_default(), t).flex_none().max_w(px(metrics::PLACE)).truncate()))
             .when(state != State::Done, |d| d.child(caption(meta, t).flex_none().font_features(tabular())))
             .child(action)
             .on_mouse_down(MouseButton::Right, move |_, _, cx| {
@@ -1022,7 +1191,7 @@ impl MoodlePage {
     fn file_menu(menu: PopupMenu, key: Arc<str>, index: usize, state: State, course: i64, me: Entity<Self>, cx: &App) -> PopupMenu {
         let page = me.read(cx);
         let target = page.targets.get(&course).cloned();
-        let url = page.site().zip(page.listing.as_ref().map(|l| l.files[index].clone())).map(|(s, f)| moodle::activity_url(&s, &f));
+        let url = page.site().zip(page.listing.as_ref().and_then(|l| l.files.get(index).cloned())).map(|(s, f)| moodle::activity_url(&s, &f));
         let many = page.marked.len() > 1 && page.marked.contains(&key);
         let keys: Vec<Arc<str>> = if many { page.marked.iter().cloned().collect() } else { vec![key.clone()] };
         let path = record::with(|r| r.files.get(key.as_ref()).map(|g| g.path.clone())).filter(|p| p.exists());
@@ -1051,7 +1220,7 @@ impl MoodlePage {
                 let k = key;
                 menu = menu.item(PopupMenuItem::new(tr("Erneut laden")).icon(menu_icon("rotate-ccw")).on_click(move |_, _, cx| {
                     let key = k.clone();
-                    a.update(cx, |p, cx| p.load(vec![key], Self::sort_default(), false, cx));
+                    a.update(cx, |p, cx| p.fetch(vec![key], Self::sort_default(), false, true, cx));
                 }));
             }
         }
@@ -1077,8 +1246,8 @@ impl MoodlePage {
                 .text_color(t.secondary)
                 .cursor_pointer()
                 .key_nav()
-                .invisible()
-                .group_hover(group.clone(), Styled::visible)
+                .when(!selected, |d| d.invisible().group_hover(group.clone(), Styled::visible))
+                .tooltip(tip(keyed(&tr("Alle neuen Dateien dieses Kurses laden"), "⇧↵")))
                 .soft(t.ink.opacity(0.08), radius::INNER)
                 .child(tr("Alle laden"))
                 .on_click(move |_, _, cx| {
@@ -1100,8 +1269,8 @@ impl MoodlePage {
             .items_center()
             .gap(px(space::S))
             .cursor_pointer()
-            .when(selected, |d| d.bg(t.ink.opacity(0.08)))
-            .when(!selected, |d| d.soft(t.ink.opacity(0.05), 0.))
+            .when(selected, |d| d.bg(t.accent.opacity(SELECTED_ROW * 0.6)))
+            .soft(t.ink.opacity(0.05), 0.)
             .child(chevron(("moodle-chev", i), open, t.tertiary))
             .children(color.map(|c| div().flex_none().size(px(space::S)).rounded_full().bg(t.palette(&c))))
             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).text_color(if mapped { t.primary } else { t.secondary }).child(title))
@@ -1174,7 +1343,7 @@ impl MoodlePage {
         let e = self.problem.clone()?;
         let (title, text, label): (String, String, String) = match &e {
             Error::KeyInvalid => (tr("Die Anmeldung bei Moodle ist abgelaufen."), tr("Melde dich neu an, dann geht es hier weiter. Deine Dateien bleiben, wo sie sind."), tr("Neu anmelden")),
-            Error::Blocked => (tr("Dein Moodle erlaubt anderen Programmen nicht, Dateien zu laden."), tr("Das legt deine Uni fest. Im Browser kommst du weiter an alles heran."), tr("Moodle im Browser öffnen")),
+            Error::Blocked => (tr("Dein Moodle erlaubt anderen Programmen nicht, Dateien zu laden."), tr("Das legt deine Uni fest. Im Browser kommst du weiter an alles heran."), tr("In Moodle öffnen")),
             Error::Offline => (tr("Moodle ist gerade nicht erreichbar."), tr("Deine geladenen Dateien sind davon nicht betroffen."), tr("Erneut versuchen")),
             other => (tr("Moodle hat gerade nicht geantwortet."), other.message(), tr("Erneut versuchen")),
         };
@@ -1219,24 +1388,22 @@ impl MoodlePage {
         if !listing.missed.is_empty() {
             notes.push(div().px(px(space::XL)).pb(px(space::S)).child(caption(trf("%@ Kurse ließen sich gerade nicht lesen.", &[&listing.missed.len().to_string()]), t)).into_any_element());
         }
-        let files_shown = self.rows.iter().any(|r| matches!(r, Row::File { .. } | Row::Course { .. }));
+        let files_shown = self.waiting > 0 || self.show_got || self.bulk.is_some();
         let list: AnyElement = if listing.courses.is_empty() {
             let refresh = Button::new("moodle-empty-refresh").label(tr("Aktualisieren")).loading(self.loading).on_click(cx.listener(|p, _, _, cx| p.refresh(cx)));
             unavailable("graduation-cap", tr("In deinem Moodle sind noch keine Kurse."), tr("Sobald du in einem Kurs eingeschrieben bist, erscheinen seine Dateien hier."), t).child(div().pt(px(space::S)).child(refresh)).into_any_element()
         } else if !files_shown {
-            let got = self.got;
-            let screen = unavailable("circle-check", tr("Alles geladen."), tr("Neue Dateien aus Moodle erscheinen hier."), t);
-            if got > 0 {
-                screen.child(div().pt(px(space::S)).child(Button::new("moodle-show-got-empty").label(trf("Bereits geladene zeigen (%@)", &[&got.to_string()])).on_click(cx.listener(|p, _, _, cx| p.toggle_got(cx))))).into_any_element()
-            } else {
-                screen.into_any_element()
-            }
+            let got = self.got + self.done;
+            let refresh = Button::new("moodle-done-refresh").label(tr("Aktualisieren")).loading(self.loading).on_click(cx.listener(|p, _, _, cx| p.refresh(cx)));
+            let buttons = div().pt(px(space::S)).flex().gap(px(space::S)).child(refresh).when(got > 0, |d| d.child(Button::new("moodle-show-got-empty").label(trf("Bereits geladene zeigen (%@)", &[&got.to_string()])).on_click(cx.listener(|p, _, _, cx| p.toggle_got(cx)))));
+            unavailable("circle-check", tr("Alles geladen."), tr("Neue Dateien aus Moodle erscheinen hier."), t).child(buttons).into_any_element()
         } else {
             let rows = self.rows.clone();
             let me = cx.entity();
             let selected = self.selected.clone();
             let marked = Arc::new(self.marked.clone());
             let sort = Self::sort_default();
+            let busy = self.bulk.is_some();
             uniform_list("moodle-list", rows.len(), move |range, _, cx| {
                 let t = Theme::get(cx);
                 range
@@ -1244,7 +1411,7 @@ impl MoodlePage {
                         let row = &rows[i];
                         let is_selected = selected.is_some() && row.key() == selected;
                         match row {
-                            Row::File { key, .. } => Self::file_row(row, i, is_selected, marked.contains(key), sort, me.clone(), &t),
+                            Row::File { key, .. } => Self::file_row(row, i, is_selected, marked.contains(key), sort, busy, me.clone(), &t),
                             Row::Course { .. } => Self::course_row(row, i, is_selected, me.clone(), &t, cx),
                             Row::More { count, shown } => Self::more_row(*count, *shown, me.clone(), &t),
                         }
@@ -1281,6 +1448,19 @@ impl MoodlePage {
 impl Render for MoodlePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
+        if std::mem::take(&mut self.setup.clear) {
+            self.setup.password.update(cx, |s, cx| s.set_value("", window, cx));
+            self.setup.key.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        if std::mem::take(&mut self.setup.focus_page) {
+            window.focus(&self.focus, cx);
+        }
+        if std::mem::take(&mut self.focus_field) {
+            let page = cx.weak_entity();
+            window.on_next_frame(move |window, cx| {
+                let _ = page.update(cx, |p, cx| p.take_focus(window, cx));
+            });
+        }
         let content: AnyElement = if self.account.is_none() {
             self.setup_card(&t, window, cx)
         } else {
@@ -1288,6 +1468,6 @@ impl Render for MoodlePage {
             let body = self.body(&t, cx);
             div().size_full().flex().flex_col().child(header).child(div().h(px(1.)).flex_none().bg(t.separator)).child(body).into_any_element()
         };
-        div().id("moodle-page").track_focus(&self.focus).key_context("MoodlePage").size_full().flex().flex_col().bg(t.content).on_key_down(cx.listener(Self::on_key)).child(content)
+        div().id("moodle-page").track_focus(&self.focus).key_context("MoodlePage").size_full().flex().flex_col().bg(t.content).on_key_down(cx.listener(Self::on_key)).on_action(cx.listener(|p, _: &super::main_window::Dismiss, window, cx| p.dismiss(window, cx))).child(content)
     }
 }

@@ -115,6 +115,19 @@ fn commands(cx: &App) -> Vec<Command> {
         add(&go, S::GoNotes.label(), "book-open", keys(S::GoNotes), Run::Action(Box::new(app::GoNotes)));
         add(&go, S::GoCards.label(), "layers", keys(S::GoCards), Run::Action(Box::new(app::GoCards)));
         add(&go, S::GoMoodle.label(), "cloud-download", keys(S::GoMoodle), Run::Action(Box::new(app::GoMoodle)));
+        if super::moodle_page::signed_in(cx) {
+            let moodle = tr("Moodle");
+            let on_page = |f: fn(&mut super::moodle_page::MoodlePage, &mut gpui_kit::Context<super::moodle_page::MoodlePage>)| {
+                Run::Call(Rc::new(move |cx| {
+                    act(cx, |l| l.set_route(Route::Moodle));
+                    super::moodle_page::with_page(cx, f);
+                }))
+            };
+            add(&moodle, tr("Alle neuen Dateien laden"), "cloud-download", None, on_page(super::moodle_page::MoodlePage::load_all_new));
+            add(&moodle, tr("Moodle aktualisieren"), "refresh-cw", None, on_page(super::moodle_page::MoodlePage::refresh));
+            add(&moodle, tr("In Moodle öffnen"), "globe", None, on_page(|p, _| p.open_in_browser(None)));
+            add(&moodle, tr("Bei Moodle abmelden"), "log-out", None, on_page(super::moodle_page::MoodlePage::sign_out));
+        }
         add(&cards, tr("Neue Karte…"), "plus", None, Run::InWindow(super::cards_page::new_card));
         add(&cards, tr("Karten lernen"), "graduation-cap", None, Run::Call(Rc::new(|cx| {
             act(cx, |l| {

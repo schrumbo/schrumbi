@@ -218,7 +218,7 @@ pub fn parse_courses(v: &Value) -> Vec<Course> {
         .flatten()
         .filter_map(|c| {
             let id = int(c, "id");
-            let name = [text(c, "fullname"), text(c, "displayname"), text(c, "shortname")].into_iter().map(|s| s.trim().to_string()).find(|s| !s.is_empty()).unwrap_or_else(|| format!("Kurs {id}"));
+            let name = [text(c, "fullname"), text(c, "displayname"), text(c, "shortname")].into_iter().map(|s| s.trim().to_string()).find(|s| !s.is_empty()).unwrap_or_default();
             (id > 0).then_some(Course { id, name })
         })
         .collect();
@@ -262,13 +262,56 @@ impl RemoteFile {
     }
 }
 
+fn part_stem(name: &str) -> String {
+    name.chars().take(24).collect()
+}
+
+/// Moves a finished download next to `wanted` under a free name; never replaces a file, even one that appears meanwhile.
+fn place(part: &Path, wanted: &Path) -> std::io::Result<PathBuf> {
+    for _ in 0..64 {
+        let target = super::library::unique_path(wanted);
+        match std::fs::hard_link(part, &target) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(part);
+                return Ok(target);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => {
+                super::library::move_path(part, &target)?;
+                return Ok(target);
+            }
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+}
+
+/// Removes downloads left half done by an earlier run, once they are an hour old.
+pub fn sweep_parts(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') && name.ends_with(".schrumbi-part") && entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// A name that works on every system: no separators or reserved names, at most 120 characters before the extension.
 pub fn local_name(raw: &str) -> String {
     let flat = raw.replace(['/', '\\'], " ");
     let ext = super::naming::extension(&flat);
     let ext: String = if ext.chars().all(char::is_alphanumeric) { ext.chars().take(16).collect() } else { String::new() };
     let stem = if ext.is_empty() { flat.as_str() } else { super::naming::stem(&flat) };
-    let stem: String = super::text::safe_file_name(stem, "Datei").chars().take(120).collect();
+    let clean = super::text::safe_file_name(stem, "Datei");
+    let room = 160usize.saturating_sub(ext.len());
+    let mut stem = String::new();
+    for c in clean.chars().take(120) {
+        if stem.len() + c.len_utf8() > room {
+            break;
+        }
+        stem.push(c);
+    }
     let stem = stem.trim_end_matches(['.', ' ']);
     let stem = if stem.is_empty() { "Datei" } else { stem };
     let joined = if ext.is_empty() { stem.to_string() } else { format!("{stem}.{ext}") };
@@ -341,8 +384,9 @@ fn reachable(site: &Site) -> Result<(), Error> {
     Ok(())
 }
 
-fn agent(read: Duration) -> ureq::Agent {
+fn agent(read: Duration, secure: bool) -> ureq::Agent {
     ureq::Agent::config_builder()
+        .https_only(secure)
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_recv_response(Some(Duration::from_secs(45)))
         .timeout_per_read(Some(read))
@@ -371,7 +415,7 @@ fn post(agent: &ureq::Agent, url: &str, form: &[(&str, &str)], secret: &str) -> 
 /// Signs in with name and password and returns the key Moodle hands out for its app. The password is sent once and kept nowhere.
 pub fn login(site: &Site, user: &str, password: &str) -> Result<String, Error> {
     reachable(site)?;
-    let (status, body) = post(&agent(Duration::from_secs(30)), &site.url("/login/token.php"), &[("username", user.trim()), ("password", password), ("service", "moodle_mobile_app")], password)?;
+    let (status, body) = post(&agent(Duration::from_secs(30), !is_loopback(site.host())), &site.url("/login/token.php"), &[("username", user.trim()), ("password", password), ("service", "moodle_mobile_app")], password)?;
     if status == 404 {
         return Err(Error::NotMoodle);
     }
@@ -392,7 +436,8 @@ pub struct Client {
 
 impl Client {
     pub fn new(site: Site, token: String) -> Self {
-        Self { site, token: token.trim().to_string(), agent: agent(Duration::from_secs(45)) }
+        let agent = agent(Duration::from_secs(45), !is_loopback(site.host()));
+        Self { site, token: token.trim().to_string(), agent }
     }
 
     /// Calls a web-service function through REST with JSON answers.
@@ -489,7 +534,7 @@ impl Client {
         }
         let io = |e: std::io::Error| Error::File(super::errors::explain_io(&e).unwrap_or_else(|| e.to_string()));
         std::fs::create_dir_all(folder).map_err(io)?;
-        let part = folder.join(format!(".{name}.schrumbi-part"));
+        let part = folder.join(format!(".{}.{}.schrumbi-part", part_stem(name), uuid::Uuid::new_v4().simple()));
         let result = (|| {
             let mut response = self.agent.get(&url).call().map_err(|e| net(e, &self.token))?;
             match response.status().as_u16() {
@@ -527,9 +572,7 @@ impl Client {
             if file.size > 0 && total != file.size {
                 return Err(Error::Incomplete);
             }
-            let target = super::library::unique_path(&folder.join(name));
-            super::library::move_path(&part, &target).map_err(io)?;
-            Ok(target)
+            place(&part, &folder.join(name)).map_err(io)
         })();
         if result.is_err() {
             let _ = std::fs::remove_file(&part);

@@ -3698,6 +3698,7 @@ impl Library {
         let (old, new) = (self.relative_path(from), self.relative_path(to));
         let settled = |p: &Path| p.parent().and_then(|d| dunce::canonicalize(d).ok()).zip(p.file_name()).map_or_else(|| p.to_path_buf(), |(d, n)| d.join(n));
         let (from, to) = (settled(from), settled(to));
+        super::moodle::record::moved(&from, &to);
         let under =|p: &Path| p.strip_prefix(&from).ok().map(|rest| if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) });
         let swap = |p: &mut PathBuf| {
             if let Some(now) = under(p) {

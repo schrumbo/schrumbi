@@ -98,6 +98,8 @@ impl Pages {
                 };
                 if this.shown_route.as_ref().is_none_or(|(r, _)| *r != route) {
                     this.shown_route = Some((route.clone(), std::time::Instant::now()));
+                    this.cards_shown &= route == Route::Cards;
+                    this.moodle_shown &= route == Route::Moodle;
                 }
                 this.search.update(cx, |b, cx| b.set_query(&query, cx));
                 if let Route::Module(id) = route {

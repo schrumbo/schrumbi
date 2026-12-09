@@ -24,17 +24,22 @@ The list only shows what you don't have yet, by course and newest first.
 | {ui:Alle neuen laden} | downloads everything new at once |
 | Double-click or {key:return} | downloads the selected file |
 | {key:shift-return} | downloads it to the other place |
+| {key:space} | marks the file or folds the course |
+| {key:shift-down} / {key:shift-up} | extends the selection |
+| {key:shift-return} on a course | downloads everything new in it |
 | {key:cmd-a} | selects all new files |
 | {key:left} / {key:right} | folds or unfolds a course |
+| {key:escape} | clears the selection |
 
 - New files go to the Inbox. In the menu at the top right choose {ui:Neue Dateien: gleich einsortieren}; then they go to their module's material folder.
 - Filing works for courses linked to a module. Right-click a course → {ui:Kurs einem Modul zuordnen}. Without a link the file goes to the Inbox.
 - Schrumbi never overwrites: if a file with that name is already there, the new one gets a number.
 - A download is one step you can undo.
+- Download, refresh and sign out are also in the command palette under “Moodle”.
 
 ## Already Downloaded
 
-Downloaded files leave the list. {ui:Bereits geladene zeigen (%@)} brings them back.
+Downloaded files leave the list. When everything is in, it says {ui:Alles geladen.}; {ui:Bereits geladene zeigen (%@)} brings them back.
 
 - A file also counts as downloaded when one with the same name and size already lies in the Inbox or the module folder.
 - When someone changes the file in Moodle, it comes back with {ui:Neue Fassung}. The new version gets the date in its name.

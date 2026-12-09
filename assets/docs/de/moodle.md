@@ -24,17 +24,22 @@ Die Liste zeigt nur, was du noch nicht hast, nach Kurs und neueste zuerst.
 | {ui:Alle neuen laden} | lädt alles Neue auf einmal |
 | Doppelklick oder {key:return} | lädt die gewählte Datei |
 | {key:shift-return} | lädt sie an den anderen Ort |
+| {key:space} | markiert die Datei oder klappt den Kurs |
+| {key:shift-down} / {key:shift-up} | erweitert die Auswahl |
+| {key:shift-return} auf einem Kurs | lädt alles Neue dieses Kurses |
 | {key:cmd-a} | wählt alle neuen Dateien |
 | {key:left} / {key:right} | klappt einen Kurs zu oder auf |
+| {key:escape} | hebt die Auswahl auf |
 
 - Neue Dateien landen in der Inbox. Im Menü oben rechts stellst du {ui:Neue Dateien: gleich einsortieren} ein; dann kommen sie in den Material-Ordner ihres Moduls.
 - Einsortieren klappt für Kurse, die einem Modul zugeordnet sind. Rechtsklick auf einen Kurs → {ui:Kurs einem Modul zuordnen}. Ohne Zuordnung landet die Datei in der Inbox.
 - Schrumbi überschreibt nie: liegt schon eine Datei mit dem Namen da, bekommt die neue eine Nummer.
 - Ein Laden ist ein Schritt, den du rückgängig machen kannst.
+- Laden, Aktualisieren und Abmelden gibt es auch in der Befehlspalette unter „Moodle“.
 
 ## Schon geladen
 
-Geladene Dateien verschwinden aus der Liste. {ui:Bereits geladene zeigen (%@)} holt sie zurück.
+Geladene Dateien verschwinden aus der Liste. Ist alles geladen, steht da {ui:Alles geladen.}; {ui:Bereits geladene zeigen (%@)} holt sie zurück.
 
 - Als geladen gilt auch eine Datei, die mit gleichem Namen und gleicher Größe schon in der Inbox oder im Modulordner liegt.
 - Ändert jemand die Datei in Moodle, erscheint sie wieder mit {ui:Neue Fassung}. Die neue Fassung bekommt das Datum im Namen.
