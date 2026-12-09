@@ -353,6 +353,17 @@ fn login_courses_and_download_through_a_wireguard_tunnel() {
     assert!(test(&wireguard_of(&server), &server.address, Some(&relay)).is_ok());
 }
 
+#[test]
+fn a_wireguard_file_without_a_name_server_asks_this_computer() {
+    let (server, site) = vpn_mock(0);
+    stack::know_in_tests(mock::INTERNAL_HOST, mock::INTERNAL_IP.into());
+    let text = server.network.as_ref().unwrap().wireguard.lines().filter(|l| !l.starts_with("DNS")).collect::<Vec<_>>().join("\n");
+    let Detected::Ready(access) = detect(&text, Some("uni-netz.conf")) else { panic!("not recognised") };
+    let relay = relay::Relay::open(None).unwrap();
+    let route = route_for(&access, Some(&relay)).unwrap();
+    assert_eq!(login_with(&site, USER, PASSWORD, Some(&route)), Ok(mock::TOKEN.to_string()));
+}
+
 fn client_route(relay: &relay::Relay, server: &mock::Server) -> Option<Route> {
     route_for(&wireguard_of(server), Some(relay))
 }

@@ -452,6 +452,8 @@ pub struct Serve {
 
 enum Stage {
     Resolving(dns::QueryHandle, u16),
+    /// A network without a name server of its own: this computer's resolver is asked, as WireGuard does.
+    Looking(oneshot::Receiver<Option<IpAddr>>, u16),
     Connecting(SocketHandle),
 }
 
@@ -504,6 +506,25 @@ fn std_ip(a: IpAddress) -> IpAddr {
 /// Whether a connection to `host` must not leave this computer: driven instances and tests only reach loopback.
 pub fn fenced(host: &str) -> bool {
     !crate::core::moodle::is_loopback(host) && !host.eq_ignore_ascii_case(crate::core::moodle::mock::GATEWAY_HOST) && (cfg!(test) || crate::core::drive::fenced("network", host))
+}
+
+#[cfg(test)]
+static TEST_HOSTS: std::sync::Mutex<Vec<(String, IpAddr)>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub(crate) fn know_in_tests(host: &str, address: IpAddr) {
+    TEST_HOSTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((host.to_string(), address));
+}
+
+async fn look_up(host: &str, v4: bool) -> Option<IpAddr> {
+    #[cfg(test)]
+    if let Some((_, address)) = TEST_HOSTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(h, _)| h == host) {
+        return Some(*address);
+    }
+    if fenced(host) {
+        return None;
+    }
+    tokio::net::lookup_host((host, 0)).await.ok()?.map(|a| a.ip()).find(|a| a.is_ipv4() == v4)
 }
 
 async fn resolve(endpoint: &str) -> io::Result<SocketAddr> {
@@ -664,7 +685,13 @@ impl Stack {
             return;
         }
         let Some(dns) = self.dns else {
-            let _ = reply_to.send(Err(reply::HOST));
+            let (host, port, v4, wake) = (target.host(), target.port(), self.has_v4, self.wake.clone());
+            let (found, looking) = oneshot::channel();
+            tokio::spawn(async move {
+                let _ = found.send(look_up(&host, v4).await);
+                wake.notify_one();
+            });
+            self.dials.push(Dial { stage: Stage::Looking(looking, port), reply: reply_to, deadline });
             return;
         };
         let kind = if self.has_v4 { smoltcp::wire::DnsQueryType::A } else { smoltcp::wire::DnsQueryType::Aaaa };
@@ -713,6 +740,11 @@ impl Stack {
                         Err(_) => self.fail(d.reply, Problem::UnknownName, reply::HOST),
                     }
                 }
+                Stage::Looking(mut looking, port) => match looking.try_recv() {
+                    Ok(Some(a)) => self.connect(a, port, d.reply, d.deadline),
+                    Err(oneshot::error::TryRecvError::Empty) if now < d.deadline && !d.reply.is_closed() => self.dials.push(Dial { stage: Stage::Looking(looking, port), ..d }),
+                    _ => self.fail(d.reply, Problem::UnknownName, reply::HOST),
+                },
                 Stage::Connecting(h) => {
                     let state = self.sockets.get::<tcp::Socket>(h).state();
                     if matches!(state, tcp::State::Established | tcp::State::FinWait1 | tcp::State::FinWait2 | tcp::State::CloseWait | tcp::State::Closing | tcp::State::LastAck | tcp::State::TimeWait) {

@@ -18,7 +18,7 @@ pub const PASSWORD: &str = "geheim";
 pub const INTERNAL_HOST: &str = "moodle.uni-netz.test";
 /// The VPN gateway's name in the mock university network; it never resolves anywhere, and a mock program stands in for OpenConnect.
 pub const GATEWAY_HOST: &str = "vpn.uni-netz.test";
-const INTERNAL_IP: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
+pub(crate) const INTERNAL_IP: Ipv4Addr = Ipv4Addr::new(10, 77, 0, 1);
 const BASE_TIME: i64 = 1_765_000_000;
 
 /// What the mock offers.
