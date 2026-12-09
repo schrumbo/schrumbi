@@ -816,8 +816,8 @@ impl MoodlePage {
     fn assign(&mut self, course: i64, module: String, cx: &mut Context<Self>) {
         let Some(site) = self.site() else { return };
         let address = moodle::course_url(&site, course);
-        act(cx, |l| {
-            let Some(mut config) = l.config.clone() else { return };
+        state::set_edited_field(&format!("moodle-map-{course}"));
+        state::edit_config(cx, |config| {
             if !config.modules.iter().any(|m| m.id == module) {
                 return;
             }
@@ -828,19 +828,17 @@ impl MoodlePage {
                 let first = m.links.is_empty();
                 m.links.push(crate::core::model::ModuleLink { title: "Moodle".into(), address, upload: first, ..Default::default() });
             }
-            l.update_config(config);
         });
         cx.notify();
     }
 
     fn unassign(&mut self, course: i64, cx: &mut Context<Self>) {
         let Some(site) = self.site() else { return };
-        act(cx, |l| {
-            let Some(mut config) = l.config.clone() else { return };
+        state::set_edited_field(&format!("moodle-map-{course}"));
+        state::edit_config(cx, |config| {
             for m in &mut config.modules {
                 m.links.retain(|link| moodle::course_in(link, &site) != Some(course));
             }
-            l.update_config(config);
         });
         cx.notify();
     }
