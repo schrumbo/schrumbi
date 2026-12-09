@@ -47,10 +47,26 @@ pub(crate) fn load_from(path: &Path) -> Option<Account> {
 }
 
 pub(crate) fn save_to(path: &Path, account: &Account) -> std::io::Result<()> {
+    write_private(path, &serde_json::to_vec_pretty(account).map_err(std::io::Error::other)?)
+}
+
+static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Deletes the private file at `path`, never while it is being written.
+pub(crate) fn remove_private(path: &Path) -> std::io::Result<()> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Writes `bytes` to `path` in one step, readable only by this user; a half-written file never takes its place.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let bytes = serde_json::to_vec_pretty(account).map_err(std::io::Error::other)?;
     let tmp = path.with_file_name(format!(".{}.tmp", path.file_name().unwrap_or_default().to_string_lossy()));
     let _ = std::fs::remove_file(&tmp);
     let result = (|| {
@@ -59,7 +75,7 @@ pub(crate) fn save_to(path: &Path, account: &Account) -> std::io::Result<()> {
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let mut out = options.open(&tmp)?;
-        out.write_all(&bytes)?;
+        out.write_all(bytes)?;
         out.sync_all()?;
         drop(out);
         std::fs::rename(&tmp, path)?;

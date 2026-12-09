@@ -198,6 +198,8 @@ pub mod tint {
     pub const CANVAS: f32 = 0.04;
     /// The accent wash over a place that takes what is being dragged.
     pub const DROP_ZONE: f32 = 0.08;
+    /// The ink wash under a quiet box of text inside a sheet.
+    pub const QUIET_BOX: f32 = 0.04;
 }
 
 /// Pins, note badges, the note popover and the pen controls over a PDF page.

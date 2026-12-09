@@ -47,3 +47,25 @@ Geladene Dateien verschwinden aus der Liste. Ist alles geladen, steht da {ui:All
 ````example Neue Fassung
 Folien 03 (2026-12-09).pdf
 ````
+
+## Über das Uni-Netz
+
+Geht Moodle nur auf dem Campus oder mit VPN? Dann nutzt Schrumbi den Zugang deiner Uni, nur für Moodle. Der Rest deines Computers bleibt, wie er ist. Unter der Anmeldung oder im Menü oben rechts: {ui:Über das Uni-Netz verbinden…}.
+
+1. WireGuard-Datei hineinziehen, auswählen oder eine Proxy-Adresse einfügen.
+2. {ui:Verbinden} klicken. Schrumbi prüft, ob Moodle antwortet, und speichert erst dann.
+
+````example Proxy-Adresse
+socks5://proxy.uni-beispiel.de:1080
+````
+
+| Zugang | Geht |
+|---|---|
+| WireGuard (.conf) | ja, eingebaut |
+| SOCKS5- oder HTTP-Proxy | ja, eingebaut |
+| OpenVPN, Cisco AnyConnect, IPsec | nur für den ganzen Computer: VPN wie gewohnt einschalten |
+
+- Schlüssel und Passwörter liegen geschützt außerhalb deines Studienordners. Die Datei selbst wird nicht kopiert.
+- Die Verbindung steht nur, solange Schrumbi mit Moodle spricht, und schließt nach einer stillen Minute.
+- {ui:Verbindung testen} prüft sie jederzeit, {ui:Entfernen} löscht den Zugang.
+- {ui:In Moodle öffnen} startet deinen Browser; der nutzt diesen Zugang nicht.

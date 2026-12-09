@@ -24,6 +24,7 @@ pub mod completion;
 pub mod embeds;
 pub mod graph_view;
 pub mod notes_page;
+pub mod moodle_access;
 pub mod moodle_page;
 pub mod history;
 pub mod link_card;

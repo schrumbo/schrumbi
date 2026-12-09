@@ -274,6 +274,13 @@ pub fn with_page(cx: &mut App, f: impl FnOnce(&mut MoodlePage, &mut Context<Mood
     }
 }
 
+/// The Moodle address typed on the sign-in card or used by the account, when the page is open.
+pub fn typed_address(cx: &App) -> Option<String> {
+    let page = PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade))?;
+    let page = page.read(cx);
+    Some(page.account.as_ref().map_or_else(|| page.setup.address.read(cx).value().to_string(), |a| a.site.clone())).filter(|a| !a.trim().is_empty())
+}
+
 /// Whether the Moodle page is open and someone is signed in.
 pub fn signed_in(cx: &App) -> bool {
     PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)).is_some_and(|page| page.read(cx).account.is_some())
@@ -1027,7 +1034,8 @@ impl MoodlePage {
                 })))
             })
             .when(!s.with_key, |d| d.child(caption(tr("Dein Passwort geht nur einmal an dein Moodle und wird nicht gespeichert. Schrumbi merkt sich nur den Schlüssel, den Moodle zurückgibt."), t)));
-        div().id("moodle-setup").size_full().overflow_y_scroll().flex().flex_col().items_center().py(px(space::XXL)).px(px(space::L)).child(card).into_any_element()
+        let access = super::moodle_access::entry(s.address.read(cx).value().to_string(), t);
+        div().id("moodle-setup").size_full().overflow_y_scroll().flex().flex_col().items_center().py(px(space::XXL)).px(px(space::L)).child(card).child(access).into_any_element()
     }
 
     fn header(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1059,6 +1067,7 @@ impl MoodlePage {
                 b.update(cx, |_, cx| cx.notify());
             }))
             .separator()
+            .item(PopupMenuItem::new(tr("Über das Uni-Netz verbinden…")).icon(menu_icon("shield-check")).on_click(|_, window, cx| super::moodle_access::open(None, window, cx)))
             .item(PopupMenuItem::new(tr("In Moodle öffnen")).icon(menu_icon("globe")).on_click(move |_, _, cx| c.read(cx).open_in_browser(None)))
             .item(PopupMenuItem::new(tr("Abmelden")).icon(menu_icon("log-out")).on_click(move |_, _, cx| d.update(cx, Self::sign_out)))
         });
