@@ -210,7 +210,7 @@ fn an_openconnect_access_is_kept_private_and_old_files_still_load() {
     }
     assert_eq!(access.summary(), "GlobalProtect · vpn.uni-beispiel.de");
     assert_eq!(access.secrets(), vec!["streng-geheim".to_string()]);
-    assert_eq!(Access::OpenConnect { gateway: Gateway { server: "https://[fd00::1]:8443/x".into(), ..gateway.clone() } }.outer_host(), "fd00::1");
+    assert_eq!(Access::OpenConnect { gateway: Gateway { server: "https://[fd00::1]:8443/x".into(), ..gateway } }.outer_host(), "fd00::1");
     assert_eq!(Protocol::Juniper.cli(), "nc");
     assert_eq!(Protocol::Pulse.label(), "Ivanti Pulse Secure");
     assert!(system_wide_text().contains("VPN-Programm") && !system_wide_text().contains("%@"));
