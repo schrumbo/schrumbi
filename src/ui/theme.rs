@@ -149,7 +149,7 @@ pub mod calendar {
     pub const MORE_HEIGHT: f32 = 440.;
 }
 
-/// The notes explorer beside the open note.
+/// The Moodle page.
 pub mod moodle {
     /// Width of the sign-in card.
     pub const CARD: f32 = 440.;
@@ -159,6 +159,7 @@ pub mod moodle {
     pub const PLACE: f32 = 200.;
 }
 
+/// The notes explorer beside the open note.
 pub mod explorer {
     pub const MIN: f32 = 180.;
     pub const MAX: f32 = 420.;

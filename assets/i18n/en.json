@@ -1,4 +1,6 @@
 {
+  "„%@“ liegt in der Inbox": "“%@” is in the Inbox",
+  "„%@“ liegt in %@": "“%@” is in %@",
   "Die Datei liegt nicht mehr dort, wo sie geladen wurde.": "The file is no longer where it was loaded.",
   "Gib zuerst die Moodle-Adresse ein": "Enter the Moodle address first",
   "Meldest du dich über die Anmeldeseite deiner Uni an?": "Do you sign in through your university's login page?",
@@ -8,7 +10,6 @@
   "Alle neuen Dateien dieses Kurses laden": "Load all new files of this course",
   "Dieser Schlüssel passt nicht. Kopiere ihn noch einmal aus Moodle.": "This key does not work. Copy it from Moodle again.",
   "Kurse ohne Modul in der Inbox": "courses without a module go to the Inbox",
-  "„%@“ %@": "“%@” %@",
   "Alle neuen Dateien laden": "Load all new files",
   "Moodle aktualisieren": "Refresh Moodle",
   "Bei Moodle abmelden": "Sign out of Moodle",
@@ -41,7 +42,6 @@
   "Zuletzt geprüft %@": "Last checked %@",
   "Neue Dateien: in die Inbox legen": "New files: put in the Inbox",
   "Neue Dateien: gleich einsortieren": "New files: file right away",
-  "Moodle im Browser öffnen": "Open Moodle in browser",
   "Abmelden": "Sign out",
   "%@ von %@ · %@": "%@ of %@ · %@",
   "%@ Dateien aus %@ Kursen, %@ laden?": "Download %@ files from %@ courses, %@?",

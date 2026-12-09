@@ -65,9 +65,9 @@ impl Row {
     }
 }
 
-/// A running bulk download.
 type Arrived = Arc<Mutex<Vec<(Arc<str>, PathBuf)>>>;
 
+/// A running bulk download.
 struct Bulk {
     total: usize,
     bytes: u64,
@@ -239,7 +239,12 @@ fn commit_downloads(results: Vec<Outcome>, unmapped: bool, inbox: Option<PathBuf
         let message = match first.filter(|_| count == 1) {
             Some(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                trf("„%@“ %@", &[&name, &place_label(&path, inbox.as_deref())])
+                let parent = path.parent();
+                if parent.is_some() && parent == inbox.as_deref() {
+                    trf("„%@“ liegt in der Inbox", &[&name])
+                } else {
+                    trf("„%@“ liegt in %@", &[&name, &parent.and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()])
+                }
             }
             None if unmapped => format!("{} · {}", trf("%@ Dateien geladen", &[&count.to_string()]), tr("Kurse ohne Modul in der Inbox")),
             None => trf("%@ Dateien geladen", &[&count.to_string()]),
@@ -253,9 +258,9 @@ thread_local! {
     static PAGE: std::cell::RefCell<Option<WeakEntity<MoodlePage>>> = const { std::cell::RefCell::new(None) };
 }
 
-fn place_label(path: &Path, inbox: Option<&Path>) -> String {
+fn place_label(path: &Path, inbox: &[PathBuf]) -> String {
     let parent = path.parent();
-    if parent.is_some() && parent == inbox {
+    if parent.is_some_and(|p| inbox.iter().any(|i| i == p)) {
         tr("Liegt in der Inbox")
     } else {
         trf("Liegt in %@", &[&parent.and_then(Path::file_name).map(|n| n.to_string_lossy().to_string()).unwrap_or_default()])
@@ -459,20 +464,20 @@ impl MoodlePage {
             self.rows = Arc::new(Vec::new());
             return;
         };
-        let inbox = self.inbox.clone();
+        let inbox: Vec<PathBuf> = self.inbox.iter().flat_map(|i| [i.clone(), dunce::canonicalize(i).unwrap_or_else(|_| i.clone())]).collect();
         let opened = self.opened;
         let mut states = Vec::with_capacity(listing.files.len());
         record::with(|r| {
             for (f, key) in listing.files.iter().zip(self.keys.iter()) {
                 if let Some(path) = self.arrived.get(key) {
-                    states.push((State::Done, Some(SharedString::from(place_label(path, inbox.as_deref())))));
+                    states.push((State::Done, Some(SharedString::from(place_label(path, &inbox)))));
                     continue;
                 }
                 let state = match r.seen(key, f, self.present.contains(key)) {
                     Seen::New => (State::New, None),
                     Seen::Newer => (State::Newer, None),
                     Seen::Got => match r.files.get(key.as_ref()) {
-                        Some(g) if g.at >= opened && !g.hidden && !g.path.as_os_str().is_empty() => (State::Done, Some(SharedString::from(place_label(&g.path, inbox.as_deref())))),
+                        Some(g) if g.at >= opened && !g.hidden && !g.path.as_os_str().is_empty() => (State::Done, Some(SharedString::from(place_label(&g.path, &inbox)))),
                         _ => (State::Got, None),
                     },
                 };
@@ -760,6 +765,7 @@ impl MoodlePage {
     fn finish(&mut self, failed: Vec<Arc<str>>, problem: Option<Error>, cx: &mut Context<Self>) {
         self.bulk = None;
         self.arrived.clear();
+        self.marked.clear();
         self.failed.extend(failed);
         if problem.is_some() {
             self.problem = problem;
