@@ -17,7 +17,6 @@ use super::external::{self, Found};
 use super::relay::Start;
 use super::stack::{self, Problem, Shared, Stack};
 use super::Gateway;
-use crate::core::i18n::{tr, trf};
 use crate::core::moodle::scrub_all;
 
 const SETTLE: Duration = Duration::from_millis(250);
@@ -370,7 +369,7 @@ impl Login {
                 }
             }
             if Instant::now() >= until {
-                return self.end(Step::Failed(Fail::Other(tr("Die Anmeldung hat zu lange gedauert. Versuch es noch einmal."))));
+                return self.end(Step::Failed(Fail::Other(super::too_slow_text())));
             }
         }
     }
@@ -459,7 +458,7 @@ pub(super) fn parse_cookie(out: &str) -> Option<Cookie> {
 pub fn login(gateway: &Gateway) -> io::Result<Login> {
     match env_for(gateway).find() {
         Found::Ready { path, .. } => Login::spawn(&path, gateway),
-        _ => Err(io::Error::new(io::ErrorKind::NotFound, trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&"OpenConnect"]))),
+        _ => Err(io::Error::new(io::ErrorKind::NotFound, super::program_missing_text("OpenConnect"))),
     }
 }
 
@@ -482,7 +481,10 @@ fn problem_of(step: Step, gateway: &Gateway) -> Result<Cookie, Problem> {
             *locked(&PENDING) = Some(ask);
             Problem::NeedsYou
         }
-        Step::Ask(Ask::Trust { .. }) => Problem::NeedsTrust,
+        Step::Ask(ask @ Ask::Trust { .. }) => {
+            *locked(&PENDING) = Some(ask);
+            Problem::NeedsTrust
+        }
         Step::Failed(Fail::WrongPassword) => Problem::WrongPassword,
         Step::Failed(Fail::VendorOnly) => Problem::VendorOnly,
         Step::Failed(Fail::NoGateway) => {

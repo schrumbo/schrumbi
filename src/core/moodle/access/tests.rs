@@ -72,15 +72,15 @@ fn any_handed_over_text_is_recognised() {
     #[cfg(unix)]
     {
         assert!(matches!(detect("client\ndev tun\nremote vpn.uni.de 1194\n<ca>\n</ca>", None), Detected::Ready(Access::OpenVpn { .. })));
-        assert!(matches!(detect("irgendwas", Some("uni.ovpn")), Detected::Broken(ref m) if m.contains("kein Server")));
+        assert!(matches!(detect("irgendwas", Some("uni.ovpn")), Detected::Broken(ref m) if m.contains("fehlt die VPN-Adresse")));
     }
     #[cfg(not(unix))]
     {
         assert_eq!(detect("client\ndev tun\nremote vpn.uni.de 1194\n<ca>\n</ca>", None), Detected::Unsupported(Unsupported::OpenVpn));
         assert_eq!(detect("irgendwas", Some("uni.ovpn")), Detected::Unsupported(Unsupported::OpenVpn));
-        assert!(Unsupported::OpenVpn.message().contains("Unter Windows"));
+        assert!(Unsupported::OpenVpn.message().contains("Schalte es ein"));
     }
-    assert!(matches!(detect("<?xml version=\"1.0\"?><AnyConnectProfile><ServerList><HostEntry><HostName>x</HostName></HostEntry></ServerList></AnyConnectProfile>", Some("p.xml")), Detected::Broken(ref m) if m.contains("keine Adresse")));
+    assert!(matches!(detect("<?xml version=\"1.0\"?><AnyConnectProfile><ServerList><HostEntry><HostName>x</HostName></HostEntry></ServerList></AnyConnectProfile>", Some("p.xml")), Detected::Broken(ref m) if m.contains("fehlt die VPN-Adresse")));
     assert!(matches!(detect("vpn.uni-beispiel.de", None), Detected::Ready(Access::OpenConnect { .. })));
     assert_eq!(detect("<plist>IKEv2</plist>", Some("uni.mobileconfig")), Detected::Unsupported(Unsupported::Ipsec));
     let proxy = |t: &str| match detect(t, None) {
@@ -98,9 +98,9 @@ fn any_handed_over_text_is_recognised() {
     }
     assert!(matches!(detect("Lieber Herr Mueller-C,\nanbei ...", None), Detected::Broken(_)));
     for moodle in ["https://moodle.uni-beispiel.de/course/view.php?id=5", "moodle.uni-beispiel.de", "https://elearning.uni-beispiel.de"] {
-        assert!(matches!(detect(moodle, None), Detected::Broken(ref m) if m.contains("Adresse von Moodle")), "{moodle}");
+        assert!(matches!(detect(moodle, None), Detected::Broken(ref m) if m.contains("nicht die von Moodle")), "{moodle}");
     }
-    assert!(matches!(detect("https://www.uni-beispiel.de/it/vpn", None), Detected::Broken(ref m) if m.contains("Webadresse")));
+    assert!(matches!(detect("https://www.uni-beispiel.de/it/vpn", None), Detected::Broken(ref m) if m.contains("Webseite")));
     assert_eq!(proxy("lms-proxy.uni-beispiel.de:3128").host, "lms-proxy.uni-beispiel.de");
     assert_eq!(proxy("http://moodle-user:pw@proxy.uni-beispiel.de:3128").user, "moodle-user");
     let slash = proxy("socks5://anna:ge/heim?#@proxy.uni.de:1080");
@@ -183,8 +183,8 @@ fn gateway_addresses_and_anyconnect_profiles_are_recognised() {
     for broken in ["vpn.uni.de:abc", "https://vpn.uni.de:99999"] {
         assert!(matches!(detect(broken, None), Detected::Broken(_)), "{broken}");
     }
-    assert!(matches!(detect("https://www.uni-beispiel.de/it/vpn", None), Detected::Broken(ref m) if m.contains("Webadresse")));
-    assert!(matches!(detect("https://moodle.uni-beispiel.de/", None), Detected::Broken(ref m) if m.contains("Adresse von Moodle")));
+    assert!(matches!(detect("https://www.uni-beispiel.de/it/vpn", None), Detected::Broken(ref m) if m.contains("Webseite")));
+    assert!(matches!(detect("https://moodle.uni-beispiel.de/", None), Detected::Broken(ref m) if m.contains("nicht die von Moodle")));
     let profile = |entry: &str| format!("\u{feff}<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<AnyConnectProfile xmlns=\"http://schemas.xmlsoap.org/encoding/\"><ServerList>{entry}</ServerList></AnyConnectProfile>");
     let found = |entry: &str| match detect(&profile(entry), Some("uni.xml")) {
         Detected::Ready(Access::OpenConnect { gateway }) => gateway,
@@ -208,12 +208,12 @@ fn an_openconnect_access_is_kept_private_and_old_files_still_load() {
     for printed in [format!("{access:?}"), format!("{gateway:?}"), access.summary()] {
         assert!(!printed.contains("streng-geheim"), "{printed}");
     }
-    assert_eq!(access.summary(), "GlobalProtect über vpn.uni-beispiel.de");
+    assert_eq!(access.summary(), "GlobalProtect · vpn.uni-beispiel.de");
     assert_eq!(access.secrets(), vec!["streng-geheim".to_string()]);
     assert_eq!(Access::OpenConnect { gateway: Gateway { server: "https://[fd00::1]:8443/x".into(), ..gateway.clone() } }.outer_host(), "fd00::1");
     assert_eq!(Protocol::Juniper.cli(), "nc");
     assert_eq!(Protocol::Pulse.label(), "Ivanti Pulse Secure");
-    assert!(windows_answer(&gateway).contains("GlobalProtect") && !windows_answer(&gateway).contains("%@"));
+    assert!(system_wide_text().contains("VPN-Programm") && !system_wide_text().contains("%@"));
     let dir = scratch("openconnect-store");
     let path = dir.join("moodle-access.json");
     save_at(&path, &access).unwrap();
@@ -768,14 +768,14 @@ mod openconnect_flow {
         assert!(matches!(external::probe(&old), Found::Missing { .. }));
         assert!(matches!(external::probe(&old.with_file_name("fehlt")), Found::Missing { .. }));
         let brew = scratch("brew").join("brew");
-        std::fs::write(&brew, "#!/bin/sh\necho \"$HOMEBREW_NO_AUTO_UPDATE $*\" >&2\necho 'Error: kaputt'\nexit 1\n").unwrap();
+        std::fs::write(&brew, "#!/bin/sh\necho 'Error: kaputt'\nexit 1\n").unwrap();
         std::fs::set_permissions(&brew, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         assert_eq!(external::install_openconnect(&brew).unwrap_err().to_string(), "Error: kaputt");
         std::fs::write(&brew, "#!/bin/sh\n[ \"$*\" = \"install openconnect\" ] && [ \"$HOMEBREW_NO_AUTO_UPDATE\" = 1 ]\n").unwrap();
         external::install_openconnect(&brew).unwrap();
         assert!(external::install_openconnect(&brew.with_file_name("fehlt")).is_err());
         assert!(external::OPENCONNECT_GUIDE_MAC.starts_with("https://") && external::OPENCONNECT_GUIDE_LINUX.starts_with("https://"));
-        assert!(Unsupported::AnyConnect.message().contains("AnyConnect"));
+        assert!(Unsupported::AnyConnect.name().contains("AnyConnect"));
         let started = Instant::now();
         std::fs::write(&old, "#!/bin/sh\nexec sleep 30\n").unwrap();
         assert!(matches!(external::probe(&old), Found::Missing { .. }));
@@ -802,12 +802,12 @@ mod openconnect_flow {
 
     #[test]
     fn failures_have_one_plain_sentence() {
-        assert!(fail_text(&Fail::WrongPassword).starts_with("Benutzername oder Passwort"));
-        assert!(fail_text(&Fail::VendorOnly).contains("eigenes VPN-Programm"));
+        assert!(fail_text(&Fail::WrongPassword).contains("Benutzername oder Passwort"));
+        assert!(fail_text(&Fail::VendorOnly).contains("VPN-Programm"));
         assert!(fail_text(&Fail::NoGateway).contains("antwortet gerade nicht"));
         assert_eq!(fail_text(&Fail::Other("Etwas ging schief".into())), "Etwas ging schief");
         assert!(!fail_text(&Fail::Other(String::new())).is_empty());
-        assert!(!asks_again(&Access::Proxy { proxy: Proxy { kind: ProxyKind::Http, host: "p".into(), port: 1, user: String::new(), password: String::new() } }));
+        assert!(pending_of(&Access::Proxy { proxy: Proxy { kind: ProxyKind::Http, host: "p".into(), port: 1, user: String::new(), password: String::new() } }).is_none());
     }
 
     #[test]
@@ -905,7 +905,7 @@ mod openconnect_flow {
         drop(login);
         assert!(rig.login().is_err());
         assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::NeedsTrust));
-        assert!(trouble(&rig.route()).contains("nicht prüfen"));
+        assert!(trouble(&rig.route()).contains("Bestätigung"));
         let pinned = Gateway { pin: "pin-sha256:FAKEPIN=".into(), ..rig.gateway.clone() };
         let mut login = openconnect::login(&pinned).unwrap();
         let Step::Done(cookie) = drive(&mut login) else { panic!("not done") };
@@ -924,7 +924,7 @@ mod openconnect_flow {
         drop(login);
         assert!(rig.login().is_err());
         assert_eq!(rig.relay.health.lock().unwrap().problem, Some(Problem::VendorOnly));
-        assert!(trouble(&rig.route()).contains("eigenes VPN-Programm"));
+        assert!(trouble(&rig.route()).contains("VPN-Programm"));
         rig.finish();
     }
 
@@ -1260,7 +1260,7 @@ fn the_config_filter_keeps_what_a_university_file_needs_and_adds_the_bridge() {
 
 #[test]
 fn an_openvpn_file_that_could_be_read_two_ways_is_refused() {
-    let sentence = |text: &str| matches!(detect(text, Some("x.ovpn")), Detected::Broken(m) if m.contains("nicht sicher lesen"));
+    let sentence = |text: &str| matches!(detect(text, Some("x.ovpn")), Detected::Broken(m) if m.contains("nicht lesbar"));
     let long = format!("client\n<connection>\nremote vpn.uni.example 1194 udp\nhttp-proxy-option AGENT 'a{}' http-proxy evil.example 8080 /abs/path/file basic\n</connection>\n", "\\".repeat(114));
     assert!(long.lines().all(|l| l.len() < 250));
     assert!(sentence(&long), "a line that grows past OpenVPN's limit when written out");
@@ -1428,7 +1428,7 @@ mod openvpn_flow {
         external::install_openvpn(&brew).unwrap();
         assert!(external::install_openvpn(&brew.with_file_name("fehlt")).is_err());
         assert!(external::OPENVPN_GUIDE_MAC.starts_with("https://") && external::OPENVPN_GUIDE_LINUX.starts_with("https://"));
-        assert!(openvpn_windows_answer().contains("Unter Windows"));
+        assert!(system_wide_text().contains("VPN-Programm"));
     }
 
     #[test]
@@ -1438,7 +1438,7 @@ mod openvpn_flow {
         let Access::OpenVpn { vpn } = &access else { panic!() };
         assert_eq!((vpn.name.as_str(), vpn.config.as_str(), vpn.host().as_str()), ("uni.ovpn", text.as_str(), "vpn.uni-netz.test"));
         assert!(vpn.needs_login() && vpn.user.is_empty() && vpn.password.is_empty());
-        assert!(access.summary().contains("vpn.uni-netz.test") && access.summary().contains("uni.ovpn"));
+        assert!(access.summary().contains("uni.ovpn") && access.detail().is_some_and(|d| d.contains("vpn.uni-netz.test")));
         assert!(matches!(detect(&text, None), Detected::Ready(a) if !a.summary().contains('(')));
         let keyed = OpenVpn { password: "geheim".into(), ..vpn.clone() };
         let secrets = Access::OpenVpn { vpn: keyed.clone() }.secrets();
@@ -1459,7 +1459,7 @@ mod openvpn_flow {
         }
         assert!(matches!(detect("client\n<connection>\nremote a.uni 1\n</connection>\n", None), Detected::Ready(Access::OpenVpn { vpn }) if vpn.host() == "a.uni"));
         for bare in ["client\ndev tun\nauth-user-pass\n", "irgendwas"] {
-            assert!(matches!(detect(bare, Some("x.ovpn")), Detected::Broken(m) if m.contains("kein Server")), "{bare}");
+            assert!(matches!(detect(bare, Some("x.ovpn")), Detected::Broken(m) if m.contains("fehlt die VPN-Adresse")), "{bare}");
         }
     }
 
@@ -1622,7 +1622,7 @@ mod openvpn_flow {
                 }
                 "webauth" => {
                     assert_eq!(problem, Some(Problem::VendorOnly));
-                    assert!(trouble(&rig.route()).contains("eigenes VPN-Programm"));
+                    assert!(trouble(&rig.route()).contains("VPN-Programm"));
                     let mut session = openvpn::login(&rig.vpn).unwrap();
                     assert_eq!(drive(&mut session), Step::Failed(Fail::VendorOnly));
                 }

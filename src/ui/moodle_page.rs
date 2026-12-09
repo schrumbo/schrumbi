@@ -104,6 +104,7 @@ struct Setup {
     busy: bool,
     error: Option<String>,
     rejected: bool,
+    attention: bool,
     guessed: bool,
     clear: bool,
     prefill: Option<String>,
@@ -298,6 +299,19 @@ pub fn with_page(cx: &mut App, f: impl FnOnce(&mut MoodlePage, &mut Context<Mood
     }
 }
 
+/// Tells the Moodle page that the access changed, so it drops what it said about the old one.
+pub fn access_changed(cx: &mut App) {
+    if let Some(page) = PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)) {
+        page.update(cx, |p, cx| {
+            if p.setup.attention {
+                p.setup.attention = false;
+                p.setup.error = None;
+            }
+            cx.notify();
+        });
+    }
+}
+
 /// The Moodle address typed on the sign-in card or used by the account, when the page is open.
 pub fn typed_address(cx: &App) -> Option<String> {
     let page = PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade))?;
@@ -334,7 +348,7 @@ impl MoodlePage {
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             account: account::load(),
-            setup: Setup { address, user, password, key, with_key: false, busy: false, error: None, rejected: false, guessed: guess.is_some() && mock.is_none(), clear: false, prefill: None, focus_page: false },
+            setup: Setup { address, user, password, key, with_key: false, busy: false, error: None, rejected: false, attention: false, guessed: guess.is_some() && mock.is_none(), clear: false, prefill: None, focus_page: false },
             listing: None,
             keys: Arc::new(Vec::new()),
             present: Arc::new(HashSet::new()),
@@ -639,6 +653,7 @@ impl MoodlePage {
                         p.setup.clear = true;
                         p.setup.focus_page = true;
                         p.setup.rejected = false;
+                        p.setup.attention = false;
                         p.problem = None;
                         p.listing = None;
                         p.update_targets(cx);
@@ -647,7 +662,9 @@ impl MoodlePage {
                     }
                     Err(e) => {
                         p.setup.rejected |= matches!(e, Error::WrongLogin | Error::KeyInvalid | Error::Blocked);
-                        p.setup.error = Some(if with_key && e == Error::KeyInvalid { tr("Dieser Schlüssel passt nicht. Kopiere ihn noch einmal aus Moodle.") } else { e.message() });
+                        p.setup.attention = matches!(e, Error::Offline | Error::Access(_));
+                        let asked = matches!(e, Error::Access(_)) && super::moodle_access::waiting_saved();
+                        p.setup.error = (!asked).then(|| if with_key && e == Error::KeyInvalid { tr("Dieser Schlüssel passt nicht. Kopiere ihn noch einmal aus Moodle.") } else { e.message() });
                     }
                 }
                 cx.notify();
@@ -903,11 +920,11 @@ impl MoodlePage {
     }
 
     fn access_card(&mut self, t: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        Some(super::moodle_access::entry(self.setup.address.read(cx).value().to_string(), t).into_any_element())
+        Some(super::moodle_access::entry(self.setup.address.read(cx).value().to_string(), self.setup.attention && !moodle::access::is_saved(), t).into_any_element())
     }
 
     fn access_menu(menu: PopupMenu, _me: &Entity<Self>) -> PopupMenu {
-        menu.item(PopupMenuItem::new(tr("Über das Uni-Netz verbinden…")).icon(menu_icon("shield-check")).on_click(|_, window, cx| super::moodle_access::open(None, window, cx)))
+        menu.item(PopupMenuItem::new(if moodle::access::is_saved() { tr("Uni-Netz-Zugang…") } else { tr("Über das Uni-Netz verbinden…") }).icon(menu_icon("shield-check")).on_click(|_, window, cx| super::moodle_access::open(None, window, cx)))
     }
 
     fn primary(&mut self, key: Arc<str>, other: bool, cx: &mut Context<Self>) {
@@ -1091,7 +1108,7 @@ impl MoodlePage {
                 .child(div().flex_none().size(px(iconsize::L)).rounded_full().bg(t.ink.opacity(tint::HOVER)).flex().items_center().justify_center().text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(t.secondary).child(n))
                 .child(div().flex_1().min_w_0().min_h(px(iconsize::L)).flex().flex_col().justify_center().gap(px(space::XS)).child(body))
         };
-        let open_keys = Button::new("moodle-keys-page").small().label(tr("Schlüssel-Seite öffnen")).disabled(keys_page.is_none()).when(keys_page.is_none(), |b| b.tooltip(tr("Gib zuerst die Moodle-Adresse ein"))).on_click(move |_, _, _| {
+        let open_keys = Button::new("moodle-keys-page").small().label(tr("Schlüssel-Seite öffnen")).disabled(keys_page.is_none()).tooltip(if keys_page.is_none() { tr("Gib zuerst die Moodle-Adresse ein") } else { tr("Oder in Moodle: Profilbild → Einstellungen → Sicherheitsschlüssel") }).on_click(move |_, _, _| {
             if let Some(url) = &keys_page {
                 library::open_path(url);
             }
@@ -1104,10 +1121,9 @@ impl MoodlePage {
             .rounded(px(radius::CONTROL))
             .bg(t.ink.opacity(tint::CANVAS))
             .text_size(px(font::CALLOUT))
-            .child(step("1", div().flex().flex_col().items_start().gap(px(space::XS)).child(open_keys).child(caption(tr("Oder in Moodle: Profilbild → Einstellungen → Sicherheitsschlüssel"), t)).into_any_element()))
+            .child(step("1", div().flex().flex_col().items_start().gap(px(space::XS)).child(open_keys).into_any_element()))
             .child(step("2", div().child(tr("Schlüssel bei „Moodle mobile web service“ kopieren")).into_any_element()))
-            .child(step("3", div().child(tr("Unten einfügen")).into_any_element()))
-            .child(caption(tr("Kein Schlüssel dort? Einmal in der Moodle-App anmelden."), t));
+            .child(step("3", div().child(tr("Unten einfügen")).into_any_element()));
         let fields = if s.with_key {
             div().flex().flex_col().gap(px(space::M)).child(field(tr("Moodle-Adresse"), &s.address, address_hint)).child(steps).child(field(tr("Schlüssel"), &s.key, None))
         } else {
@@ -1120,7 +1136,7 @@ impl MoodlePage {
             cx.notify();
         });
         let switch = if s.with_key {
-            div().flex().text_size(px(font::CALLOUT)).child(link_button("moodle-switch", tr("Mit Benutzername und Passwort anmelden"), t).on_click(toggle))
+            div().flex().text_size(px(font::CALLOUT)).child(link_button("moodle-switch", tr("Mit Passwort anmelden"), t).on_click(toggle))
         } else {
             div()
                 .flex()
@@ -1128,10 +1144,10 @@ impl MoodlePage {
                 .items_baseline()
                 .gap_x(px(space::XS))
                 .text_size(px(font::CALLOUT))
-                .child(div().text_color(if s.rejected { t.primary } else { t.secondary }).when(s.rejected, |d| d.font_weight(FontWeight::MEDIUM)).child(tr("Leitet dein Moodle dich zum Anmelden auf eine Seite der Uni weiter?")))
+                .child(div().text_color(if s.rejected { t.primary } else { t.secondary }).when(s.rejected, |d| d.font_weight(FontWeight::MEDIUM)).child(tr("Anmeldung über eine Seite der Uni?")))
                 .child(link_button("moodle-switch", tr("Mit Schlüssel anmelden"), t).when(s.rejected, |d| d.font_weight(FontWeight::MEDIUM)).on_click(toggle))
         };
-        let privacy = if s.with_key { tr("Schrumbi merkt sich nur diesen Schlüssel.") } else { tr("Dein Passwort geht nur an dein Moodle und wird nicht gespeichert.") };
+        let (privacy, privacy_tip) = if s.with_key { (tr("Nur der Schlüssel wird gespeichert"), tr("Schrumbi merkt sich nur diesen Schlüssel.")) } else { (tr("Passwort wird nicht gespeichert"), tr("Dein Passwort geht nur an dein Moodle und wird nicht gespeichert.")) };
         let card = div()
             .w(px(metrics::CARD))
             .max_w_full()
@@ -1149,13 +1165,13 @@ impl MoodlePage {
                     .flex_col()
                     .gap(px(space::XS))
                     .child(div().flex().items_center().gap(px(space::S)).child(icon("cloud-download", iconsize::L, t.accent)).child(div().text_size(px(font::TITLE2)).font_weight(FontWeight::BOLD).child(tr("Dateien aus Moodle holen"))))
-                    .child(div().text_color(t.secondary).child(tr("Schrumbi zeigt dir neue Folien und Übungsblätter aus deinen Kursen und legt sie in deine Ordner."))),
+                    .child(div().text_color(t.secondary).child(tr("Neue Folien und Übungsblätter kommen in deine Ordner."))),
             )
             .child(fields)
             .children(s.error.clone().map(|e| div().flex().items_start().gap(px(space::S)).text_size(px(font::CALLOUT)).child(icon("info", iconsize::S, t.secondary)).child(div().flex_1().min_w_0().child(e))))
             .child(div().flex().child(Button::new("moodle-sign-in").primary().label(tr("Anmelden")).loading(s.busy).disabled(s.busy).on_click(cx.listener(|p, _, _, cx| p.sign_in(cx)))))
             .child(switch)
-            .child(div().flex().items_start().gap(px(space::S)).child(icon("lock", iconsize::XS, t.tertiary).mt(px(space::XXS))).child(caption(privacy, t).flex_1().min_w_0()))
+            .child(div().id("moodle-privacy").flex().items_start().gap(px(space::S)).tooltip(tip(privacy_tip)).child(icon("lock", iconsize::XS, t.tertiary).mt(px(space::XXS))).child(caption(privacy, t).flex_1().min_w_0()))
             .children(access);
         div().id("moodle-setup").size_full().overflow_y_scroll().flex().flex_col().items_center().py(px(space::XXL)).px(px(space::L)).child(card).into_any_element()
     }

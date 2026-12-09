@@ -11,8 +11,9 @@ moodle.uni-beispiel.de
 ````
 
 - Hast du einen Moodle-Kalender abonniert, steht die Adresse schon da.
+- Die Adresse muss mit „https“ beginnen, damit dein Passwort geschützt übertragen wird.
 - Das Passwort geht nur einmal an dein Moodle und wird nicht gespeichert. Schrumbi merkt sich nur den Schlüssel, den Moodle zurückgibt, außerhalb deines Studienordners.
-- Leitet dein Moodle dich zum Anmelden auf eine Seite der Uni weiter, nimm {ui:Mit Schlüssel anmelden}. {ui:Schlüssel-Seite öffnen} bringt dich zum Schlüssel; kopiere den bei „Moodle mobile web service“ und füge ihn ein.
+- Leitet dein Moodle dich zum Anmelden auf eine Seite der Uni weiter, nimm {ui:Mit Schlüssel anmelden}. {ui:Schlüssel-Seite öffnen} bringt dich zum Schlüssel; kopiere den bei „Moodle mobile web service“ und füge ihn ein. Steht dort keiner, melde dich einmal in der Moodle-App an.
 - {ui:Abmelden} im Menü oben rechts löscht den Schlüssel. Geladene Dateien bleiben.
 
 ## Neue Dateien laden
@@ -53,7 +54,7 @@ Folien 03 (2026-12-09).pdf
 
 ## Über das Uni-Netz
 
-Geht Moodle nur auf dem Campus oder mit VPN? Dann nutzt Schrumbi den Zugang deiner Uni, nur für Moodle. Der Rest deines Computers bleibt, wie er ist. Unter der Anmeldung oder im Menü oben rechts: {ui:Über das Uni-Netz verbinden…}.
+Geht Moodle nur auf dem Campus oder mit VPN? Dann nutzt Schrumbi den Zugang deiner Uni, nur für Moodle. Der Rest deines Computers bleibt, wie er ist. Unter der Anmeldung oder im Menü oben rechts: {ui:Über das Uni-Netz verbinden…}. Ist ein Zugang gespeichert, heißt der Menüpunkt {ui:Uni-Netz-Zugang…}.
 
 1. Datei hineinziehen, auswählen oder die Adresse einfügen.
 2. Uni-Benutzername und Passwort eingeben, wenn Schrumbi danach fragt, und {ui:Verbinden} klicken. Schrumbi prüft, ob Moodle antwortet, und speichert erst dann.
@@ -78,5 +79,6 @@ vpn.uni-beispiel.de
 - Nutzt deine Uni eduVPN, lade auf deren eduVPN-Seite eine WireGuard-Datei herunter und zieh sie hinein.
 - Schlüssel und Passwörter liegen geschützt außerhalb deines Studienordners. Die Datei selbst wird nicht kopiert.
 - Die Verbindung steht nur, solange Schrumbi mit Moodle spricht, und schließt nach einer stillen Minute.
-- {ui:Verbindung testen} prüft sie jederzeit, {ui:Entfernen} löscht den Zugang.
+- Stimmen Benutzername oder Passwort nicht, versucht Schrumbi es nicht von selbst noch einmal.
+- {ui:Testen} prüft die Verbindung jederzeit, {ui:Entfernen} löscht den Zugang.
 - {ui:In Moodle öffnen} startet deinen Browser; der nutzt diesen Zugang nicht.

@@ -11,8 +11,9 @@ moodle.uni-example.edu
 ````
 
 - If you subscribed to a Moodle calendar, the address is already filled in.
+- The address must start with “https” so your password is sent protected.
 - Your password goes to your Moodle once and is not saved. Schrumbi only keeps the key Moodle hands back, outside your study folder.
-- If your Moodle sends you to a university page to sign in, choose {ui:Mit Schlüssel anmelden}. {ui:Schlüssel-Seite öffnen} takes you to the key; copy the one for “Moodle mobile web service” and paste it.
+- If your Moodle sends you to a university page to sign in, choose {ui:Mit Schlüssel anmelden}. {ui:Schlüssel-Seite öffnen} takes you to the key; copy the one for “Moodle mobile web service” and paste it. If there is none, sign in once in the Moodle app.
 - {ui:Abmelden} in the menu at the top right deletes the key. Downloaded files stay.
 
 ## Download New Files
@@ -53,7 +54,7 @@ Slides 03 (2026-12-09).pdf
 
 ## Through the University Network
 
-Does Moodle only work on campus or with a VPN? Then Schrumbi uses your university's access, for Moodle only. The rest of your computer stays as it is. Below the sign-in or in the menu at the top right: {ui:Über das Uni-Netz verbinden…}.
+Does Moodle only work on campus or with a VPN? Then Schrumbi uses your university's access, for Moodle only. The rest of your computer stays as it is. Below the sign-in or in the menu at the top right: {ui:Über das Uni-Netz verbinden…}. Once an access is saved, the menu item is called {ui:Uni-Netz-Zugang…}.
 
 1. Drag in a file, choose one or paste the address.
 2. Enter your university username and password when Schrumbi asks, and click {ui:Verbinden}. Schrumbi checks that Moodle answers and only then saves it.
@@ -78,5 +79,6 @@ vpn.uni-example.edu
 - If your university uses eduVPN, download a WireGuard file from its eduVPN page and drag it in.
 - Keys and passwords are kept protected outside your study folder. The file itself is not copied.
 - The connection is only up while Schrumbi talks to Moodle and closes after a quiet minute.
-- {ui:Verbindung testen} checks it any time, {ui:Entfernen} deletes the access.
+- If the username or password is wrong, Schrumbi does not try again by itself.
+- {ui:Testen} checks the connection any time, {ui:Entfernen} deletes the access.
 - {ui:In Moodle öffnen} starts your browser; it doesn't use this access.

@@ -384,13 +384,13 @@ fn references_files(config: &str) -> bool {
 /// Reads an OpenVPN file as an access; files Schrumbi cannot read safely, files that point to other files and files without a server get one plain sentence.
 pub(crate) fn detect(text: &str, file_name: Option<&str>) -> Detected {
     if !scan(text).safe || filtered(text).is_none() {
-        return Detected::Broken(tr("Diese OpenVPN-Datei kann Schrumbi nicht sicher lesen. Lade bei deiner Uni bitte eine neue herunter."));
+        return Detected::Broken(tr("Datei nicht lesbar – lade bei deiner Uni eine neue."));
     }
     if references_files(text) {
-        return Detected::Broken(tr("Diese OpenVPN-Datei verweist auf weitere Dateien. Lade bei deiner Uni bitte die Datei, in der alles enthalten ist."));
+        return Detected::Broken(tr("Diese Datei braucht weitere Dateien – lade die mit allem darin."));
     }
     if remote_hosts(text).is_empty() {
-        return Detected::Broken(tr("In dieser OpenVPN-Datei steht kein Server. Lade bei deiner Uni bitte die vollständige Datei."));
+        return Detected::Broken(tr("In der Datei fehlt die VPN-Adresse."));
     }
     Detected::Ready(Access::OpenVpn { vpn: OpenVpn { name: file_name.unwrap_or_default().to_string(), config: text.to_string(), user: String::new(), password: String::new() } })
 }

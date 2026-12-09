@@ -214,18 +214,28 @@ pub enum Access {
 }
 
 impl Access {
-    /// One short line naming it, without anything secret.
+    /// One short line naming it, without anything secret: the format and the file name or address.
     pub fn summary(&self) -> String {
         match self {
-            Access::WireGuard { config, name } => {
-                let server = config.endpoint.rsplit_once(':').map_or(config.endpoint.as_str(), |(h, _)| h).trim_start_matches('[').trim_end_matches(']');
-                if name.is_empty() { trf("WireGuard über %@", &[&server]) } else { trf("WireGuard über %@ (%@)", &[&server, name]) }
-            }
-            Access::Proxy { proxy } => trf("%@-Proxy %@", &[&proxy.kind.label(), &proxy.address()]),
-            Access::OpenConnect { gateway } => trf("%@ über %@", &[&gateway.protocol.label(), &gateway.host()]),
-            Access::OpenVpn { vpn } if vpn.name.is_empty() => trf("OpenVPN über %@", &[&vpn.host()]),
-            Access::OpenVpn { vpn } => trf("OpenVPN über %@ (%@)", &[&vpn.host(), &vpn.name]),
+            Access::WireGuard { config, name } => trf("%@ · %@", &[&"WireGuard", &if name.is_empty() { Self::server_of(config) } else { name.as_str() }]),
+            Access::Proxy { proxy } => trf("%@ · %@", &[&"Proxy", &proxy.address()]),
+            Access::OpenConnect { gateway } => trf("%@ · %@", &[&gateway.protocol.label(), &gateway.host()]),
+            Access::OpenVpn { vpn } => trf("%@ · %@", &[&"OpenVPN", &if vpn.name.is_empty() { vpn.host() } else { vpn.name.clone() }]),
         }
+    }
+
+    /// What `summary` leaves out: the server behind a file name, the kind of a proxy.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Access::WireGuard { config, name } if !name.is_empty() => Some(Self::server_of(config).to_string()),
+            Access::Proxy { proxy } => Some(proxy.kind.label().to_string()),
+            Access::OpenVpn { vpn } if !vpn.name.is_empty() => Some(vpn.host()).filter(|h| !h.is_empty()),
+            Access::WireGuard { .. } | Access::OpenConnect { .. } | Access::OpenVpn { .. } => None,
+        }
+    }
+
+    fn server_of(config: &WireGuard) -> &str {
+        config.endpoint.rsplit_once(':').map_or(config.endpoint.as_str(), |(h, _)| h).trim_start_matches('[').trim_end_matches(']')
     }
 
     pub(crate) fn secrets(&self) -> Vec<String> {
@@ -256,14 +266,9 @@ impl Access {
     }
 }
 
-/// The answer for a gateway that needs OpenConnect, on a computer where Schrumbi cannot start it for Moodle alone.
-pub fn windows_answer(gateway: &Gateway) -> String {
-    trf("Das ist ein Zugang für %@. Unter Windows geht er nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.", &[&gateway.protocol.label()])
-}
-
-/// The answer for an OpenVPN file on a computer where Schrumbi cannot start OpenVPN for Moodle alone.
-pub fn openvpn_windows_answer() -> String {
-    tr("Das ist eine OpenVPN-Datei. Unter Windows geht OpenVPN nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.")
+/// The sentence for an access that only works through the university's own VPN program.
+pub fn system_wide_text() -> String {
+    tr("Das geht nur mit dem VPN-Programm deiner Uni – schalte es ein.")
 }
 
 /// VPN kinds that Schrumbi recognises but cannot use for Moodle alone.
@@ -278,13 +283,29 @@ pub enum Unsupported {
 }
 
 impl Unsupported {
-    /// The honest sentence for the card.
+    /// The name of the format, for the status line.
+    pub fn name(self) -> String {
+        match self {
+            Unsupported::OpenVpn => "OpenVPN".to_string(),
+            Unsupported::AnyConnect => "Cisco AnyConnect".to_string(),
+            Unsupported::Ipsec => "IPsec".to_string(),
+            Unsupported::WireGuardTcp => tr("WireGuard über TCP"),
+        }
+    }
+
+    /// The heading for the card.
+    pub fn heading(self) -> String {
+        match self {
+            Unsupported::WireGuardTcp => tr("Diese Datei geht nicht"),
+            Unsupported::OpenVpn | Unsupported::AnyConnect | Unsupported::Ipsec => tr("Das geht nur mit dem VPN-Programm"),
+        }
+    }
+
+    /// The one sentence under the heading.
     pub fn message(self) -> String {
         match self {
-            Unsupported::OpenVpn => openvpn_windows_answer(),
-            Unsupported::AnyConnect => tr("Das ist ein Cisco-AnyConnect-Zugang. Der geht nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst."),
-            Unsupported::Ipsec => tr("Das ist ein IPsec-Zugang. Der geht nur für den ganzen Computer: Schalte das VPN deiner Uni wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst."),
-            Unsupported::WireGuardTcp => tr("Diese WireGuard-Datei läuft über TCP und braucht ein Zusatzprogramm. Lade bei deiner Uni bitte die Datei ohne TCP."),
+            Unsupported::OpenVpn | Unsupported::AnyConnect | Unsupported::Ipsec => tr("Schalte es ein, dann klappt Moodle von selbst."),
+            Unsupported::WireGuardTcp => tr("Lade bei deiner Uni die Datei ohne TCP."),
         }
     }
 }
@@ -314,9 +335,9 @@ fn web_address(text: &str) -> Option<String> {
     let (host, port) = hostport.rsplit_once(':').map_or((hostport, None), |(h, p)| (h, Some(p)));
     let web_port = matches!(port, None | Some("80" | "443"));
     if creds.is_none() && web_port && host.split(['.', '-']).any(|part| part == "moodle" || part == "elearning" || part == "lms") {
-        return Some(tr("Das ist die Adresse von Moodle. Hier gehört der Zugang deiner Uni hin: eine WireGuard-Datei oder eine Proxy-Adresse."));
+        return Some(tr("Hier kommt die VPN-Adresse hin, nicht die von Moodle."));
     }
-    (rest.is_some() && creds.is_none() && !matches!(path, "" | "/") && !gateway_name(host)).then(|| tr("Das ist eine Webadresse, keine Proxy-Adresse. Eine Proxy-Adresse sieht so aus: proxy.uni-beispiel.de:3128."))
+    (rest.is_some() && creds.is_none() && !matches!(path, "" | "/") && !gateway_name(host)).then(|| tr("Das ist eine Webseite, keine VPN-Adresse."))
 }
 
 fn gateway_name(host: &str) -> bool {
@@ -373,10 +394,10 @@ fn profile_gateway(text: &str) -> Detected {
     let field = |name: &str| entry.and_then(|e| e.child(name)).map(|e| e.text().trim().to_string()).unwrap_or_default();
     let address = field("HostAddress");
     if address.is_empty() {
-        return Detected::Broken(tr("In dieser Datei steht keine Adresse für den VPN-Zugang."));
+        return Detected::Broken(tr("In der Datei fehlt die VPN-Adresse."));
     }
     let Some(mut gateway) = gateway_from(&address) else {
-        return Detected::Broken(tr("Die Adresse des VPN-Zugangs in dieser Datei stimmt nicht."));
+        return Detected::Broken(tr("Die VPN-Adresse in der Datei stimmt nicht."));
     };
     gateway.protocol = Protocol::AnyConnect;
     let group = field("UserGroup");
@@ -421,12 +442,12 @@ fn proxy_from(text: &str) -> Option<Result<Proxy, String>> {
         return None;
     }
     if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '_')) {
-        return Some(Err(tr("Die Proxy-Adresse stimmt nicht, z. B. proxy.uni-beispiel.de:3128.")));
+        return Some(Err(tr("Die Adresse stimmt nicht.")));
     }
     let port = match port {
         Some(p) => match p.parse::<u16>() {
             Ok(n) if n > 0 => n,
-            _ => return Some(Err(tr("Der Port der Proxy-Adresse stimmt nicht."))),
+            _ => return Some(Err(tr("Der Port stimmt nicht."))),
         },
         None => match kind {
             Some(ProxyKind::Socks5) => 1080,
@@ -488,22 +509,22 @@ pub fn detect(text: &str, file_name: Option<&str>) -> Detected {
         }
     }
     if text.trim().is_empty() {
-        return Detected::Broken(tr("Da ist noch nichts drin."));
+        return Detected::Broken(tr("Die Datei ist leer."));
     }
-    Detected::Broken(tr("Das hat Schrumbi nicht erkannt. Es passt eine WireGuard-Datei oder eine Proxy-Adresse."))
+    Detected::Broken(tr("Nicht erkannt – nimm die Datei vom Rechenzentrum."))
 }
 
 /// Reads a dropped or chosen file without copying it anywhere; large or binary files are refused with a sentence.
 pub fn read_file(path: &Path) -> Detected {
     let name = path.file_name().map(|n| n.to_string_lossy().to_string());
     match std::fs::metadata(path) {
-        Ok(m) if m.len() > 256 * 1024 => return Detected::Broken(tr("Die Datei ist zu groß für einen Zugang.")),
+        Ok(m) if m.len() > 256 * 1024 => return Detected::Broken(tr("Das ist keine VPN-Datei.")),
         Err(_) => return Detected::Broken(tr("Die Datei lässt sich nicht lesen.")),
         _ => {}
     }
     match std::fs::read(path).map(String::from_utf8) {
         Ok(Ok(text)) => detect(&text, name.as_deref()),
-        Ok(Err(_)) => Detected::Broken(tr("Das ist keine Textdatei mit einem Zugang.")),
+        Ok(Err(_)) => Detected::Broken(tr("Das ist keine VPN-Datei.")),
         Err(_) => Detected::Broken(tr("Die Datei lässt sich nicht lesen.")),
     }
 }
@@ -661,23 +682,40 @@ pub fn route() -> Option<Route> {
 
 /// The sentence for a university that wants a code or a group chosen by the person.
 pub fn needs_you_text() -> String {
-    tr("Für Moodle fragt deine Uni wieder nach einem Code.")
+    tr("Deine Uni fragt wieder nach einem Code.")
 }
 
-fn wrong_password_text() -> String {
-    tr("Benutzername oder Passwort stimmen nicht. Schrumbi versucht es nicht von selbst noch einmal.")
+/// The sentence for a certificate that the person has to confirm.
+pub fn needs_trust_text() -> String {
+    tr("Das Uni-Netz braucht einmal deine Bestätigung.")
 }
 
-fn vendor_only_text() -> String {
-    tr("Deine Uni verlangt eine Anmeldung, die nur ihr eigenes VPN-Programm kann. Schalte es wie gewohnt ein, dann erreicht Schrumbi Moodle von selbst.")
-}
-
-fn no_gateway_text() -> String {
-    tr("Der VPN-Zugang deiner Uni antwortet gerade nicht.")
+/// The sentence for a sign-in with a wrong name or password.
+pub fn wrong_password_text() -> String {
+    tr("Uni-Netz: Benutzername oder Passwort stimmen nicht.")
 }
 
 fn no_answer_text() -> String {
-    tr("Über das Uni-Netz kam gerade keine Antwort. Versuch es gleich noch einmal.")
+    tr("Das Uni-Netz antwortet gerade nicht.")
+}
+
+fn moodle_silent_text() -> String {
+    tr("Das Uni-Netz steht, Moodle antwortet gerade nicht.")
+}
+
+/// The sentence for a failed attempt to connect.
+pub fn no_way_text() -> String {
+    tr("Verbinden hat nicht geklappt.")
+}
+
+/// The sentence for a helper program that is not installed.
+pub fn program_missing_text(program: &str) -> String {
+    trf("Hilfsprogramm %@ fehlt.", &[&program])
+}
+
+/// The sentence for a sign-in that took too long.
+pub fn too_slow_text() -> String {
+    tr("Die Anmeldung hat zu lange gedauert.")
 }
 
 /// The plain sentence for a sign-in that did not work.
@@ -685,54 +723,58 @@ fn no_answer_text() -> String {
 pub fn fail_text(fail: &openconnect::Fail) -> String {
     match fail {
         openconnect::Fail::WrongPassword => wrong_password_text(),
-        openconnect::Fail::VendorOnly => vendor_only_text(),
-        openconnect::Fail::NoGateway => no_gateway_text(),
+        openconnect::Fail::VendorOnly => system_wide_text(),
+        openconnect::Fail::NoGateway => no_answer_text(),
         openconnect::Fail::Other(text) if text.trim().is_empty() => no_answer_text(),
         openconnect::Fail::Other(text) => text.clone(),
     }
 }
 
-/// Whether a start without the person ran into a question for `access` that only the person can answer.
+/// The question a start without the person ran into for `access` that only the person can answer.
 #[cfg(unix)]
-pub fn asks_again(access: &Access) -> bool {
+pub fn pending_of(access: &Access) -> Option<openconnect::Ask> {
     match access {
-        Access::OpenConnect { .. } => openconnect::pending().is_some(),
-        Access::OpenVpn { .. } => openvpn::pending().is_some(),
-        Access::WireGuard { .. } | Access::Proxy { .. } => false,
+        Access::OpenConnect { .. } => openconnect::pending(),
+        Access::OpenVpn { .. } => openvpn::pending(),
+        Access::WireGuard { .. } | Access::Proxy { .. } => None,
     }
 }
 
-/// Like `asks_again`, for the saved access, without copying it.
+/// Like `pending_of`, for the saved access, without copying it.
 #[cfg(unix)]
-pub fn saved_asks_again() -> bool {
+pub fn saved_pending() -> Option<openconnect::Ask> {
     let mut cur = current();
-    cur.get_or_insert_with(|| file().and_then(|f| load_from(&f))).as_ref().is_some_and(asks_again)
+    cur.get_or_insert_with(|| file().and_then(|f| load_from(&f))).as_ref().and_then(pending_of)
+}
+
+/// Whether an access is saved, without copying it.
+pub fn is_saved() -> bool {
+    let mut cur = current();
+    cur.get_or_insert_with(|| file().and_then(|f| load_from(&f))).is_some()
 }
 
 /// The plain sentence for a request that did not get through the access.
 pub fn trouble(route: &Route) -> String {
     let Some(health) = &route.health else {
-        return tr("Der Proxy antwortet nicht. Prüfe die Adresse.");
+        return tr("Der Proxy antwortet nicht.");
     };
     let (problem, up) = {
         let h = health.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         (h.problem, h.handshake.is_some())
     };
     match problem {
-        Some(stack::Problem::NoServer | stack::Problem::NoHandshake) if stack::offline() => tr("Gerade ist kein Internet da. Sobald es wieder da ist, klappt es von selbst."),
-        Some(stack::Problem::UnknownName) => tr("Das Uni-Netz ist erreichbar, aber diese Moodle-Adresse kennt es nicht."),
-        Some(stack::Problem::NoServer) => tr("Das Uni-Netz ist nicht erreichbar: Den Server aus der Datei gibt es nicht. Prüfe die Datei."),
-        Some(stack::Problem::NoHandshake) => tr("Das Uni-Netz ist nicht erreichbar. Prüfe die Datei, vielleicht ist sie abgelaufen."),
-        Some(stack::Problem::NoAnswer) => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
-        Some(stack::Problem::LinkGone) => tr("Die Verbindung zum Uni-Netz ist abgebrochen. Schrumbi verbindet beim nächsten Mal neu."),
-        Some(stack::Problem::ProgramMissing) => trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&route.program]),
+        Some(stack::Problem::NoServer | stack::Problem::NoHandshake) if stack::offline() => tr("Gerade ist kein Internet da."),
+        Some(stack::Problem::UnknownName) => tr("Prüfe die Moodle-Adresse, das Uni-Netz kennt sie nicht."),
+        Some(stack::Problem::NoServer | stack::Problem::NoHandshake) => tr("Das Uni-Netz ist nicht erreichbar, vielleicht ist die Datei abgelaufen."),
+        Some(stack::Problem::NoAnswer) => moodle_silent_text(),
+        Some(stack::Problem::LinkGone) => tr("Die Verbindung zum Uni-Netz ist abgebrochen."),
+        Some(stack::Problem::ProgramMissing) => program_missing_text(route.program),
         Some(stack::Problem::NeedsYou) => needs_you_text(),
-        Some(stack::Problem::NeedsTrust) => tr("Schrumbi kann nicht prüfen, ob das wirklich der Zugang deiner Uni ist."),
+        Some(stack::Problem::NeedsTrust) => needs_trust_text(),
         Some(stack::Problem::WrongPassword) => wrong_password_text(),
-        Some(stack::Problem::VendorOnly) => vendor_only_text(),
-        Some(stack::Problem::NoGateway) => no_gateway_text(),
-        None if up => tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht."),
-        None => no_answer_text(),
+        Some(stack::Problem::VendorOnly) => system_wide_text(),
+        None if up => moodle_silent_text(),
+        Some(stack::Problem::NoGateway) | None => no_answer_text(),
     }
 }
 
@@ -745,19 +787,15 @@ pub fn test(access: &Access, address: &str, relay: Option<&relay::Relay>) -> Res
 fn try_access(access: &Access, address: &str, relay: Option<&relay::Relay>) -> Result<(), String> {
     let site = super::Site::parse(address).map_err(|e| e.message())?;
     #[cfg(not(unix))]
-    if let Access::OpenConnect { gateway } = access {
-        return Err(windows_answer(gateway));
-    }
-    #[cfg(not(unix))]
-    if matches!(access, Access::OpenVpn { .. }) {
-        return Err(openvpn_windows_answer());
+    if matches!(access, Access::OpenConnect { .. } | Access::OpenVpn { .. }) {
+        return Err(system_wide_text());
     }
     let relay = relay.or_else(|| match access {
         Access::WireGuard { .. } | Access::OpenConnect { .. } | Access::OpenVpn { .. } if load().as_ref() == Some(access) => relay::Relay::get(),
         Access::WireGuard { .. } | Access::OpenConnect { .. } | Access::OpenVpn { .. } => relay::Relay::trial(),
         Access::Proxy { .. } => None,
     });
-    let route = route_for(access, relay).ok_or_else(|| tr("Schrumbi konnte keinen Zugang öffnen."))?;
+    let route = route_for(access, relay).ok_or_else(no_way_text)?;
     if route.fenced() {
         return Err(trouble(&route));
     }
@@ -767,7 +805,7 @@ fn try_access(access: &Access, address: &str, relay: Option<&relay::Relay>) -> R
     let agent = super::agent(Duration::from_secs(20), !super::plain_http_ok(site.host()), Some(&route));
     match agent.get(&site.url("/login/index.php")).call() {
         Ok(r) if r.status().as_u16() < 500 => Ok(()),
-        Ok(_) => Err(tr("Das Uni-Netz ist erreichbar, aber Moodle antwortet gerade nicht.")),
+        Ok(_) => Err(moodle_silent_text()),
         Err(e) => Err(super::net(e, "", Some(&route)).message()),
     }
 }

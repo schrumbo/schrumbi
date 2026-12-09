@@ -21,7 +21,6 @@ use super::super::relay::Start;
 use super::super::stack::{self, Problem, Shared, Stack};
 use super::super::OpenVpn;
 use super::{Runtime, assembled, needs_login, outer_hosts, passwords, quote};
-use crate::core::i18n::{tr, trf};
 use crate::core::moodle::scrub_all;
 
 const TICK: Duration = Duration::from_millis(25);
@@ -400,7 +399,7 @@ impl Session {
             return Step::Failed(Fail::NoGateway);
         }
         let last = self.scrubbed(&self.process.last_line());
-        Step::Failed(Fail::Other(if last.is_empty() { tr("OpenVPN wurde unerwartet beendet.") } else { last }))
+        Step::Failed(Fail::Other(if last.is_empty() { super::super::no_way_text() } else { last }))
     }
 
     /// Waits until OpenVPN asks something, is connected, ends or `within` has passed. Name and password come from what was saved.
@@ -441,7 +440,7 @@ impl Session {
                 return Step::Done;
             }
             if Instant::now() >= until {
-                return self.end(Step::Failed(Fail::Other(tr("Die Anmeldung hat zu lange gedauert. Versuch es noch einmal."))));
+                return self.end(Step::Failed(Fail::Other(super::super::too_slow_text())));
             }
         }
     }
@@ -484,7 +483,7 @@ impl Session {
                 let text = self.scrubbed(body);
                 Some(self.end(Step::Failed(Fail::Other(text))))
             }
-            "NEED-OK" | "NEED-STR" => Some(self.end(Step::Failed(Fail::Other(tr("OpenVPN fragt nach etwas, das Schrumbi nicht beantworten kann."))))),
+            "NEED-OK" | "NEED-STR" => Some(self.end(Step::Failed(Fail::Other(super::super::system_wide_text())))),
             _ => None,
         }
     }
@@ -552,7 +551,7 @@ impl Session {
                 self.process.send(&line);
                 None
             }
-            _ => Some(self.end(Step::Failed(Fail::Other(tr("OpenVPN fragt nach etwas, das Schrumbi nicht beantworten kann."))))),
+            _ => Some(self.end(Step::Failed(Fail::Other(super::super::system_wide_text())))),
         }
     }
 
@@ -612,7 +611,7 @@ pub fn login(vpn: &OpenVpn) -> io::Result<Session> {
     let env = env_for(vpn);
     match env.find() {
         Found::Ready { path, .. } => Session::spawn(vpn, &path, env.bridge_exe.as_deref()),
-        _ => Err(io::Error::new(io::ErrorKind::NotFound, trf("Für diesen Zugang braucht Schrumbi das Hilfsprogramm %@.", &[&"OpenVPN"]))),
+        _ => Err(io::Error::new(io::ErrorKind::NotFound, super::super::program_missing_text("OpenVPN"))),
     }
 }
 

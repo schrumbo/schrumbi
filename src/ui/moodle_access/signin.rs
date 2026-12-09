@@ -103,7 +103,7 @@ pub fn drive(live: Option<Live>, answer: Option<&str>, access: &Access, address:
                 _ => {}
             }
             if access::save(access).is_err() {
-                return Turn::Signed { saved: false, result: Err(tr("Schrumbi konnte den Zugang nicht speichern.")) };
+                return Turn::Signed { saved: false, result: Err(tr("Speichern hat nicht geklappt.")) };
             }
             Turn::Signed { saved: true, result: access::test(access, address, None) }
         }
@@ -111,28 +111,37 @@ pub fn drive(live: Option<Live>, answer: Option<&str>, access: &Access, address:
 }
 
 #[cfg(not(unix))]
-pub fn drive(_live: Option<Live>, _answer: Option<&str>, access: &Access, _address: &str) -> Turn {
-    Turn::Failed(match access {
-        Access::OpenConnect { gateway } => access::windows_answer(gateway),
-        _ => access::openvpn_windows_answer(),
-    })
+pub fn drive(_live: Option<Live>, _answer: Option<&str>, _access: &Access, _address: &str) -> Turn {
+    Turn::Failed(access::system_wide_text())
 }
 
-/// Whether the university asked for a code or a group while Moodle was reached without the person.
-pub fn waiting(access: &Access) -> bool {
+/// What the university asked while Moodle was reached without the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pending {
+    Code,
+    Trust,
+}
+
+#[cfg(unix)]
+fn pending_of(ask: Option<openconnect::Ask>) -> Option<Pending> {
+    ask.map(|ask| if matches!(ask, openconnect::Ask::Trust { .. }) { Pending::Trust } else { Pending::Code })
+}
+
+/// The question the university asked for `access` while Moodle was reached without the person.
+pub fn pending(access: &Access) -> Option<Pending> {
     #[cfg(unix)]
-    return access::asks_again(access);
+    return pending_of(access::pending_of(access));
     #[cfg(not(unix))]
     {
         let _ = access;
-        false
+        None
     }
 }
 
-/// Like `waiting`, for the access that is saved now.
-pub fn waiting_saved() -> bool {
+/// Like `pending`, for the access that is saved now.
+pub fn pending_saved() -> Option<Pending> {
     #[cfg(unix)]
-    return access::saved_asks_again();
+    return pending_of(access::saved_pending());
     #[cfg(not(unix))]
-    false
+    None
 }
