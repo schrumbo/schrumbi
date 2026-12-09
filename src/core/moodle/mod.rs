@@ -121,12 +121,11 @@ pub enum Error {
 impl Error {
     pub fn message(&self) -> String {
         match self {
-            Error::Address => tr("Das sieht nicht nach einer Moodle-Adresse aus, z. B. moodle.uni-beispiel.de."),
-            Error::Insecure => tr("Die Adresse muss mit https:// beginnen, damit deine Anmeldung geschützt übertragen wird."),
-            Error::Offline if access::load().is_none() => tr("Moodle ist gerade nicht erreichbar. Geht Moodle bei dir nur im Uni-Netz? Dann hilft „Über das Uni-Netz verbinden“."),
+            Error::Address => tr("Die Moodle-Adresse stimmt nicht, z. B. moodle.uni-beispiel.de."),
+            Error::Insecure => tr("Die Adresse muss mit https:// beginnen."),
             Error::Offline => tr("Moodle ist gerade nicht erreichbar."),
             Error::WrongLogin => tr("Benutzername oder Passwort stimmen nicht."),
-            Error::Blocked => tr("Dein Moodle erlaubt anderen Programmen nicht, Dateien zu laden."),
+            Error::Blocked => tr("Dein Moodle lässt andere Programme nicht zu."),
             Error::KeyInvalid => tr("Die Anmeldung bei Moodle ist abgelaufen."),
             Error::NotMoodle => tr("Unter dieser Adresse antwortet kein Moodle."),
             Error::Gone => tr("Diese Datei gibt es in Moodle nicht mehr."),
@@ -172,8 +171,8 @@ fn moodle_error(code: &str, message: &str, secret: &str) -> Error {
         "invalidlogin" => Error::WrongLogin,
         "invalidtoken" | "tokenexpired" | "invalidtimedtoken" | "invalidtokenaccess" => Error::KeyInvalid,
         "enablewsdescription" | "servicenotavailable" | "webservicesnotenabled" | "accessexception" | "nopermissions" | "mobileappnotenabled" => Error::Blocked,
-        "sitepolicynotagreed" => Error::Moodle(tr("Bestätige zuerst einmal im Browser die Nutzungsbedingungen deines Moodle.")),
-        "usernotfullysetup" => Error::Moodle(tr("Dein Moodle-Profil ist noch nicht vollständig. Ergänze es einmal im Browser.")),
+        "sitepolicynotagreed" => Error::Moodle(tr("Bestätige im Browser die Nutzungsbedingungen von Moodle.")),
+        "usernotfullysetup" => Error::Moodle(tr("Ergänze im Browser dein Moodle-Profil.")),
         _ if message.trim().is_empty() => Error::Moodle(scrub(code, secret)),
         _ => Error::Moodle(scrub(message, secret)),
     }
@@ -434,7 +433,7 @@ pub(crate) fn net(e: ureq::Error, secret: &str, route: Option<&access::Route>) -
         _ => false,
     };
     match e {
-        _ if denied && route.is_some() => Error::Access(tr("Der Proxy lehnt die Anmeldung ab. Prüfe Benutzername und Passwort.")),
+        _ if denied && route.is_some() => Error::Access(tr("Der Proxy lehnt Benutzername oder Passwort ab.")),
         ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectProxyFailed(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed if route.is_some() => Error::Access(route.map(access::trouble).unwrap_or_default()),
         ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed | ureq::Error::BodyStalled => Error::Offline,
         ureq::Error::BodyExceedsLimit(_) => Error::Moodle(tr("Die Antwort ist zu groß.")),

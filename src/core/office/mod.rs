@@ -6,7 +6,7 @@ mod package;
 pub mod pptx;
 pub mod sheet;
 mod typ;
-mod xml;
+pub(crate) mod xml;
 
 use std::path::Path;
 

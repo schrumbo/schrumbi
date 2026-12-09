@@ -1,7 +1,9 @@
 //! The local door to the university network: a SOCKS5 server on 127.0.0.1 with a random port and a password only this process knows.
 //! The port stays for the whole run and costs nothing while unused; the network behind it starts on the first connection
 //! and stops after a quiet minute.
+use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -14,6 +16,26 @@ use super::wireguard::WireGuard;
 /// How long the network stays up without traffic.
 pub const IDLE: Duration = Duration::from_secs(60);
 
+/// Builds a fresh stack for a tunnel that something else carries; called again whenever the network restarts.
+pub type Start = Arc<dyn Fn(Shared) -> Pin<Box<dyn Future<Output = std::io::Result<Stack>> + Send>> + Send + Sync>;
+
+/// What carries the network behind the door.
+#[derive(Clone)]
+pub enum Tunnel {
+    WireGuard(Arc<WireGuard>),
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Start(Start),
+}
+
+fn same(a: Option<&Tunnel>, b: Option<&Tunnel>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(Tunnel::WireGuard(a)), Some(Tunnel::WireGuard(b))) => a == b,
+        (Some(Tunnel::Start(a)), Some(Tunnel::Start(b))) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
 struct Running {
     streams: mpsc::UnboundedSender<std::net::TcpStream>,
     stop: Arc<Notify>,
@@ -21,7 +43,7 @@ struct Running {
 
 #[derive(Default)]
 struct State {
-    config: Option<Arc<WireGuard>>,
+    config: Option<Tunnel>,
     running: Option<Running>,
     idle: Option<Duration>,
 }
@@ -84,12 +106,16 @@ impl Relay {
 
     /// Uses `config` from the next connection on; a running network with another config stops.
     pub fn set(&self, config: Option<WireGuard>) {
+        self.set_tunnel(config.map(|c| Tunnel::WireGuard(Arc::new(c))));
+    }
+
+    /// Uses `tunnel` from the next connection on; a running network with another tunnel stops, and a different `Start` always counts as another.
+    pub fn set_tunnel(&self, tunnel: Option<Tunnel>) {
         let mut state = lock(&self.state);
-        let config = config.map(Arc::new);
-        if state.config.as_deref() == config.as_deref() {
+        if same(state.config.as_ref(), tunnel.as_ref()) {
             return;
         }
-        state.config = config;
+        state.config = tunnel;
         if let Some(r) = state.running.take() {
             r.stop.notify_one();
         }
@@ -136,13 +162,17 @@ fn dispatch(state: &Arc<Mutex<State>>, health: &Shared, user: &str, password: &s
     }
 }
 
-async fn serve(config: Arc<WireGuard>, mut streams: mpsc::UnboundedReceiver<std::net::TcpStream>, stop: Arc<Notify>, idle: Duration, health: Shared, auth: Arc<(String, String)>, state: Arc<Mutex<State>>) {
+async fn serve(config: Tunnel, mut streams: mpsc::UnboundedReceiver<std::net::TcpStream>, stop: Arc<Notify>, idle: Duration, health: Shared, auth: Arc<(String, String)>, state: Arc<Mutex<State>>) {
     let mut tasks = tokio::task::JoinSet::new();
     let mut waiting: Vec<std::net::TcpStream> = Vec::new();
     loop {
         let (cmds, cmd_rx) = mpsc::unbounded_channel::<Cmd>();
         let finished = Arc::new(Notify::new());
-        let up = match Stack::client(&config, health.clone()).await {
+        let built = match &config {
+            Tunnel::WireGuard(wg) => Stack::client(wg, health.clone()).await,
+            Tunnel::Start(start) => start(health.clone()).await,
+        };
+        let up = match built {
             Ok(stack) => {
                 let done = finished.clone();
                 tokio::spawn(async move {
