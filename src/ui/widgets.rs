@@ -256,7 +256,7 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
         let folder = a.folder.ancestors().find(|p| p.is_dir()).map(Path::to_path_buf).unwrap_or_else(|| a.folder.clone());
         menu = menu
             .item(item(tr("Neue Notiz"), "square-pen", Box::new(move |cx| new_assignment_note(&id3, cx))))
-            .when(!moodle, |m| m.item(item(tr("Datei zuordnen…"), "link", Box::new(move |cx| act(cx, |l| l.link_pick = Some(id2.clone()))))))
+            .item(item(tr("Datei zuordnen…"), "link", Box::new(move |cx| act(cx, |l| l.link_pick = Some(id2.clone())))))
             .item(item(tr("Abgabeordner öffnen"), "folder", Box::new(move |_| library::open_path(&folder))));
         for rename in super::convention_rename::named_menu_items(&e.files, cx) {
             menu = menu.item(rename);

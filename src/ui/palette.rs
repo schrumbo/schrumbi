@@ -284,7 +284,15 @@ fn commands(cx: &App) -> Vec<Command> {
         add(&file, tr("Nach Muster benennen…"), "wand-sparkles", None, Run::WindowCall(Rc::new(move |window, cx| super::convention_rename::open(doc.clone(), window, cx))));
     }
     if let Some(target) = state::read(cx, app::rename_target) {
-        add(&file, tr("Umbenennen…"), "pencil", keys(S::RenameNote), Run::Call(Rc::new(move |cx| app::rename_file(target.clone(), cx))));
+        let renamed = target.clone();
+        add(&file, tr("Umbenennen…"), "pencil", keys(S::RenameNote), Run::Call(Rc::new(move |cx| app::rename_file(renamed.clone(), cx))));
+        let (choices, now) = state::read(cx, |l| (if l.inside(&target) { l.link_choices(&target) } else { Vec::new() }, l.now));
+        for (a, on) in choices {
+            let what = format!("{} · {}", crate::core::library::deadline_label(&a), crate::core::day::countdown(a.due, now));
+            let label = if on { trf("Zuordnung entfernen: %@", &[&what]) } else { trf("Zu Abgabe zuordnen: %@", &[&what]) };
+            let (path, id) = (target.clone(), a.id.clone());
+            add(&file, label, "link", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.toggle_link(&path, &id)))));
+        }
     }
     if in_document && state::read(cx, |l| l.split_document.is_some()) {
         add(&view, tr("Geteilte Ansicht schließen"), "columns-2", None, Run::Call(Rc::new(|cx| act(cx, |l| l.set_split(None)))));

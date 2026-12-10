@@ -182,6 +182,56 @@ fn limits(task: &Task) -> Option<String> {
     Some(parts.join(" · "))
 }
 
+/// A file the submission view can show: on this computer or still in Moodle.
+#[derive(Clone)]
+enum Viewable {
+    Local(PathBuf),
+    Remote(SubFile),
+}
+
+impl From<&Pick> for Viewable {
+    fn from(p: &Pick) -> Self {
+        match p {
+            Pick::Local(path) => Viewable::Local(path.clone()),
+            Pick::Remote(f) => Viewable::Remote(f.clone()),
+        }
+    }
+}
+
+fn eye_button(key: (&'static str, usize), t: &Theme) -> Stateful<Div> {
+    div()
+        .id(ElementId::NamedInteger(SharedString::from(format!("{}-eye", key.0)), key.1 as u64))
+        .flex_none()
+        .size(px(control::S))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(radius::INNER))
+        .soft(t.ink.opacity(tint::HOVER), radius::INNER)
+        .cursor_pointer()
+        .key_nav()
+        .tooltip(tip(keyed(&tr("Vorschau"), "space")))
+        .child(icon("eye", iconsize::S, t.secondary))
+}
+
+/// Files linked to the Moodle deadline in the planner, as far as the task takes them; they fill an untouched draft.
+fn linked_picks(snapshot: &Snapshot, id: i64, cx: &App) -> Vec<Pick> {
+    let Some(rules) = snapshot.task(id).and_then(|t| t.files.as_ref()).filter(|r| r.max_count > 0) else { return Vec::new() };
+    let lib = state::lib(cx).read(cx);
+    let Some(deadline) = lib.deadline_for_task(id) else { return Vec::new() };
+    let mut names = HashSet::new();
+    lib.linked_paths(deadline)
+        .into_iter()
+        .filter(|p| {
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let size = std::fs::metadata(p).ok().filter(std::fs::Metadata::is_file).map(|m| m.len());
+            size.is_some_and(|s| rules.max_bytes == 0 || s <= rules.max_bytes) && assign::type_allowed(rules, &name) && names.insert(assign::moodle_file_name(&name).to_lowercase())
+        })
+        .take(rules.max_count as usize)
+        .map(Pick::Local)
+        .collect()
+}
+
 fn remote_picks(status: Option<&assign::Status>) -> Vec<Pick> {
     status.map(|s| s.files.iter().cloned().map(Pick::Remote).collect()).unwrap_or_default()
 }
@@ -340,9 +390,49 @@ impl SubmitView {
             None => {
                 let snapshot = self.snapshot(cx);
                 let status = snapshot.status.get(&id);
-                (remote_picks(status), status.map(|s| s.text.clone()).unwrap_or_default())
+                let remote = remote_picks(status);
+                let picks = if remote.is_empty() { linked_picks(&snapshot, id, cx) } else { remote };
+                (picks, status.map(|s| s.text.clone()).unwrap_or_default())
             }
         }
+    }
+
+    fn preview(&mut self, id: i64, file: Viewable, cx: &mut Context<Self>) {
+        match file {
+            Viewable::Local(path) => super::preview::show(&path, cx),
+            Viewable::Remote(f) => self.fetch_remote(id, f, true, cx),
+        }
+    }
+
+    fn open_outside(&mut self, id: i64, file: Viewable, cx: &mut Context<Self>) {
+        match file {
+            Viewable::Local(path) => crate::core::library::open_path(&path),
+            Viewable::Remote(f) => self.fetch_remote(id, f, false, cx),
+        }
+    }
+
+    fn viewable(&self, row: Stateful<Div>, key: (&'static str, usize), file: Viewable, extra: Option<AnyElement>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let id = self.selected.unwrap_or_default();
+        let (on_click, eye, menu_file) = (file.clone(), file.clone(), file);
+        let me = cx.entity();
+        row.soft(t.ink.opacity(tint::HOVER_ROW), 0.)
+            .key_nav()
+            .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
+                if e.is_keyboard() || e.click_count() == 2 {
+                    v.preview(id, on_click.clone(), cx);
+                }
+            }))
+            .child(eye_button(key, t).on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                v.preview(id, eye.clone(), cx);
+            })))
+            .children(extra)
+            .context_menu(move |menu: PopupMenu, _, _| {
+                let (a, b, fa, fb) = (me.clone(), me.clone(), menu_file.clone(), menu_file.clone());
+                menu.item(PopupMenuItem::new(tr("Vorschau")).icon(menu_icon("eye")).on_click(move |_, _, cx| a.update(cx, |v, cx| v.preview(id, fa.clone(), cx))))
+                    .item(PopupMenuItem::new(tr("Mit Standard-App öffnen")).icon(menu_icon("external-link")).on_click(move |_, _, cx| b.update(cx, |v, cx| v.open_outside(id, fb.clone(), cx))))
+            })
+            .into_any_element()
     }
 
     fn changed(&self, id: i64, cx: &App) -> bool {
@@ -742,9 +832,10 @@ impl SubmitView {
         cx.notify();
     }
 
-    fn open_remote(&mut self, id: i64, file: SubFile, cx: &mut Context<Self>) {
-        if let Some(path) = self.loaded.get(&file.url).filter(|p| p.exists()) {
-            crate::core::library::open_path(path);
+    fn fetch_remote(&mut self, id: i64, file: SubFile, show: bool, cx: &mut Context<Self>) {
+        let open = move |path: &Path, cx: &mut App| if show { super::preview::show(path, cx) } else { crate::core::library::open_path(path) };
+        if let Some(path) = self.loaded.get(&file.url).filter(|p| p.exists()).cloned() {
+            open(&path, cx);
             return;
         }
         let dir = std::env::temp_dir().join(format!("schrumbi-moodle-{}", uuid::Uuid::new_v4().simple()));
@@ -758,7 +849,7 @@ impl SubmitView {
             let _ = v.update(cx, |v, cx| {
                 match result {
                     Ok(path) => {
-                        crate::core::library::open_path(&path);
+                        open(&path, cx);
                         v.loaded.insert(url, path);
                     }
                     Err(e) => v.problem = Some((id, Problem::Other(e.message()))),
@@ -1053,8 +1144,7 @@ impl SubmitView {
             if open {
                 let mut intro = div().pl(px(space::L)).flex().flex_col().gap(px(space::S)).text_size(px(font::CALLOUT)).child(div().child(task.intro.clone()));
                 for (i, f) in task.attachments.iter().enumerate() {
-                    let file = f.clone();
-                    intro = intro.child(file_line(("abgabe-att", i), &f.name, f.size, t).soft(t.ink.opacity(tint::HOVER_ROW), radius::INNER).cursor_pointer().key_nav().on_click(cx.listener(move |v, _, _, cx| v.open_remote(id, file.clone(), cx))));
+                    intro = intro.child(self.viewable(file_line(("abgabe-att", i), &f.name, f.size, t).rounded(px(radius::INNER)), ("abgabe-att", i), Viewable::Remote(f.clone()), None, t, cx));
                 }
                 head = head.child(intro);
             }
@@ -1281,6 +1371,7 @@ impl SubmitView {
         let accent = t.accent;
         let me = cx.entity();
         let open_pick = pick.clone();
+        let (menu_pick, eye_pick) = (pick.clone(), pick.clone());
         let row = div()
             .id(("abgabe-pick", i))
             .group("pick")
@@ -1300,17 +1391,21 @@ impl SubmitView {
                         }
                     }))
             })
+            .key_nav()
             .on_click(cx.listener(move |v, e: &ClickEvent, _, cx| {
-                if e.click_count() == 2 {
-                    match &open_pick {
-                        Pick::Local(p) => crate::core::library::open_path(p),
-                        Pick::Remote(f) => v.open_remote(id, f.clone(), cx),
-                    }
+                if e.is_keyboard() || e.click_count() == 2 {
+                    v.preview(id, Viewable::from(&open_pick), cx);
                 }
             }))
             .context_menu(move |menu: PopupMenu, _, _| {
-                let (a, b, c) = (me.clone(), me.clone(), me.clone());
-                let mut menu = menu;
+                let (a, b, c, d, e) = (me.clone(), me.clone(), me.clone(), me.clone(), me.clone());
+                let (shown, outside) = (Viewable::from(&menu_pick), Viewable::from(&menu_pick));
+                let mut menu = menu
+                    .item(PopupMenuItem::new(tr("Vorschau")).icon(menu_icon("eye")).on_click(move |_, _, cx| d.update(cx, |v, cx| v.preview(id, shown.clone(), cx))))
+                    .item(PopupMenuItem::new(tr("Mit Standard-App öffnen")).icon(menu_icon("external-link")).on_click(move |_, _, cx| e.update(cx, |v, cx| v.open_outside(id, outside.clone(), cx))));
+                if editable && total > 1 {
+                    menu = menu.separator();
+                }
                 if editable && i > 0 {
                     menu = menu.item(PopupMenuItem::new(tr("Nach oben")).icon(menu_icon("arrow-up")).on_click(move |_, _, cx| a.update(cx, |v, cx| v.move_pick(id, i, i - 1, cx))));
                 }
@@ -1338,6 +1433,10 @@ impl SubmitView {
                         (None, None) => div().text_size(px(font::CAPTION)).text_color(t.secondary).child(if remote { format!("{size} · {}", tr("in Moodle")) } else { size }),
                     }),
             )
+            .child(eye_button(("abgabe-pick", i), t).on_click(cx.listener(move |v, _, _, cx| {
+                cx.stop_propagation();
+                v.preview(id, Viewable::from(&eye_pick), cx);
+            })))
             .when(editable, |d| {
                 d.child(
                     div()
@@ -1431,14 +1530,12 @@ impl SubmitView {
     }
 
     fn files_done(&self, task: &Task, status: Option<&assign::Status>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let id = task.id;
         let mut col = div().flex().flex_col().gap(px(space::XS));
         let Some(s) = status else { return col.into_any_element() };
         if !s.files.is_empty() {
             let mut list = div().flex().flex_col().rounded(px(radius::CARD)).border_1().border_color(t.separator);
             for (i, f) in s.files.iter().enumerate() {
-                let file = f.clone();
-                list = list.child(file_line(("abgabe-file", i), &f.name, f.size, t).when(i > 0, |d| d.border_t_1().border_color(t.separator)).child(link_button(("abgabe-file-open", i), tr("Öffnen"), t).text_size(px(font::CALLOUT)).on_click(cx.listener(move |v, _, _, cx| v.open_remote(id, file.clone(), cx)))));
+                list = list.child(self.viewable(file_line(("abgabe-file", i), &f.name, f.size, t).when(i > 0, |d| d.border_t_1().border_color(t.separator)), ("abgabe-file", i), Viewable::Remote(f.clone()), None, t, cx));
             }
             col = col.child(list);
         }
@@ -1467,12 +1564,13 @@ impl SubmitView {
             let busy = self.busy.is_some_and(|(b, what)| b == id && what == "feedback");
             let task_c = task.clone();
             let me = me.clone();
+            let shown = loaded.clone().map_or_else(|| Viewable::Remote(f.clone()), Viewable::Local);
             let action = match loaded {
                 Some(path) => link_button(("abgabe-fb-open", i), tr("Öffnen"), t).text_size(px(font::CALLOUT)).on_click(move |_, _, _| crate::core::library::open_path(&path)).into_any_element(),
                 None if busy => spinner(iconsize::S, t.secondary).into_any_element(),
                 None => link_button(("abgabe-fb-load", i), tr("Laden"), t).text_size(px(font::CALLOUT)).tooltip(tip(tr("In den Modulordner laden"))).on_click(move |_, _, cx| me.update(cx, |v, cx| v.load_feedback(&task_c, file.clone(), cx))).into_any_element(),
             };
-            col = col.child(file_line(("abgabe-fb", i), &f.name, f.size, t).rounded(px(radius::INNER)).border_1().border_color(t.separator).child(action));
+            col = col.child(self.viewable(file_line(("abgabe-fb", i), &f.name, f.size, t).rounded(px(radius::INNER)).border_1().border_color(t.separator), ("abgabe-fb", i), shown, Some(action), t, cx));
         }
         let grade = fb.grade.trim().replace(',', ".").parse::<f64>().ok().filter(|g| (0.5..=6.0).contains(g));
         let snapshot = self.snapshot(cx);

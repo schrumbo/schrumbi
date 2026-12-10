@@ -4169,6 +4169,12 @@ impl Library {
         Some(before)
     }
 
+    /// The files linked to a deadline, in the order they were linked.
+    pub fn linked_paths(&self, id: &str) -> Vec<PathBuf> {
+        let Some(root) = self.root.as_ref() else { return Vec::new() };
+        self.state.linked_files.get(id).map(|l| l.iter().map(|rel| root.join(rel)).collect()).unwrap_or_default()
+    }
+
     pub fn is_linked(&self, path: &Path, id: &str) -> bool {
         self.state.linked_files.get(id).is_some_and(|l| l.contains(&self.relative_path(path)))
     }

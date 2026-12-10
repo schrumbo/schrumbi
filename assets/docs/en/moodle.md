@@ -81,6 +81,8 @@ Then the page has three parts: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) 
 - Schrumbi reports success only after Moodle has reported the submission back.
 - While uploading there is {ui:Abbrechen}; nothing changes in Moodle then, and {ui:Noch einmal} tries again.
 - What you choose or type stays saved, even offline or after a crash.
+- The eye shows a file in the preview window, as do a double-click, {key:space} on the row or right-click → {ui:Vorschau}. {ui:Mit Standard-App öffnen} is there too. This works for your files, those in Moodle and feedback files.
+- Files you link to a Moodle deadline are already in the submission as long as you have not changed it and Moodle holds nothing. To link: drag the file onto the deadline, {ui:Datei zuordnen…} on the deadline, right-click the file → {ui:Abgabe zuordnen}, or the palette. Unlink it and the file is gone again. Nothing is handed in without your confirmation.
 - {ui:Abgabe ändern}, and in the menu {ui:Abgabe entfernen} or {ui:Entwurf entfernen}, as long as Moodle allows it.
 - If your Moodle only allows handing in through the browser, it says so, with {ui:In Moodle öffnen}.
 

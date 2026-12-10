@@ -2614,5 +2614,7 @@
   "Frist geändert": "Deadline changed",
   "Noch nicht geladen": "Not loaded yet",
   "Vorbei (%@)": "Past (%@)",
-  "Abgebrochen. Der Entwurf liegt in Moodle, abgegeben ist noch nichts.": "Cancelled. The draft is in Moodle, nothing has been handed in yet."
+  "Abgebrochen. Der Entwurf liegt in Moodle, abgegeben ist noch nichts.": "Cancelled. The draft is in Moodle, nothing has been handed in yet.",
+  "Zuordnung entfernen: %@": "Unlink: %@",
+  "Zu Abgabe zuordnen: %@": "Link to deadline: %@"
 }
