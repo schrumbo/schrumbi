@@ -2650,5 +2650,6 @@
   "Fristen aus „%@“ nicht eingeplant": "Deadlines from “%@” not planned",
   "Fristen aus „%@“ eingeplant": "Deadlines from “%@” planned",
   "Eigene Frist: %@": "Own deadline: %@",
-  "Moodle-Frist": "Moodle deadline"
+  "Moodle-Frist": "Moodle deadline",
+  "Die Auswahl hat sich geändert. Bitte noch einmal prüfen.": "The selection changed. Please check it again."
 }

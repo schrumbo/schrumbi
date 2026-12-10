@@ -113,6 +113,11 @@ pub struct Status {
 }
 
 impl Status {
+    /// Whether Moodle holds anything for this submission: a draft, a hand-in, files or text.
+    pub fn holds_something(&self) -> bool {
+        self.stage != Stage::New || !self.files.is_empty() || !self.text.trim().is_empty()
+    }
+
     /// Group members still to hand in.
     pub fn waiting_for(&self) -> usize {
         self.waiting.len()
@@ -834,6 +839,17 @@ pub struct Drafts {
     pub items: BTreeMap<i64, Draft>,
     /// Assignments whose grade was offered for the grade list and answered.
     pub grades: BTreeSet<i64>,
+    /// Linked files the user took out of a submission, so they never fill it again.
+    pub declined: BTreeMap<i64, BTreeSet<PathBuf>>,
+}
+
+/// Linked files that fill an untouched submission: only when Moodle answered and holds nothing, never one the user
+/// took out, at most `max`.
+pub fn prefill(status: Option<&Status>, linked: Vec<PathBuf>, declined: Option<&BTreeSet<PathBuf>>, max: usize) -> Vec<Pick> {
+    if !status.is_some_and(|s| !s.holds_something()) {
+        return Vec::new();
+    }
+    linked.into_iter().filter(|p| declined.is_none_or(|d| !d.contains(p))).take(max).map(Pick::Local).collect()
 }
 
 fn snapshot_file() -> Option<PathBuf> {

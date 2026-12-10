@@ -368,3 +368,21 @@ fn upload_errors_never_carry_the_key() {
     assert!(!e.message().contains("geheimer"));
 }
 
+
+#[test]
+fn linked_files_fill_only_an_untouched_submission() {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+    let (a, b) = (PathBuf::from("/s/A.pdf"), PathBuf::from("/s/B.pdf"));
+    let linked = || vec![a.clone(), b.clone()];
+    let empty = Status::default();
+    assert_eq!(prefill(Some(&empty), linked(), None, 3), vec![Pick::Local(a.clone()), Pick::Local(b.clone())]);
+    assert_eq!(prefill(Some(&empty), linked(), None, 1), vec![Pick::Local(a.clone())]);
+    assert!(prefill(None, linked(), None, 3).is_empty(), "before Moodle answered nothing is assumed");
+    let text = Status { stage: Stage::Draft, text: "Lösung".into(), ..Default::default() };
+    assert!(prefill(Some(&text), linked(), None, 3).is_empty(), "a saved text draft is not untouched");
+    let reopened = Status { stage: Stage::Submitted, ..Default::default() };
+    assert!(prefill(Some(&reopened), linked(), None, 3).is_empty());
+    let declined = BTreeSet::from([a.clone()]);
+    assert_eq!(prefill(Some(&empty), linked(), Some(&declined), 1), vec![Pick::Local(b)], "a file the user took out never comes back");
+}

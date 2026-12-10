@@ -612,6 +612,9 @@ pub struct StudyState {
     /// The Moodle date a deadline had when the user gave it their own, to notice when Moodle changes it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub moodle_seen: BTreeMap<String, i64>,
+    /// Fields a newer version wrote, kept as they are so saving here does not drop them.
+    #[serde(flatten)]
+    pub unknown: BTreeMap<String, serde_json::Value>,
 }
 
 /// How much the dates of a Moodle course mean to the user.

@@ -222,7 +222,7 @@ fn eye_button(key: (&'static str, usize), t: &Theme) -> Stateful<Div> {
 }
 
 /// Files linked to the Moodle deadline in the planner, as far as the task takes them; they fill an untouched draft.
-fn linked_picks(snapshot: &Snapshot, id: i64, cx: &App) -> Vec<Pick> {
+fn linked_paths(snapshot: &Snapshot, id: i64, cx: &App) -> Vec<PathBuf> {
     let Some(rules) = snapshot.task(id).and_then(|t| t.files.as_ref()).filter(|r| r.max_count > 0) else { return Vec::new() };
     let lib = state::lib(cx).read(cx);
     let Some(deadline) = lib.deadline_for_task(id) else { return Vec::new() };
@@ -234,9 +234,16 @@ fn linked_picks(snapshot: &Snapshot, id: i64, cx: &App) -> Vec<Pick> {
             let size = std::fs::metadata(p).ok().filter(std::fs::Metadata::is_file).map(|m| m.len());
             size.is_some_and(|s| rules.max_bytes == 0 || s <= rules.max_bytes) && assign::type_allowed(rules, &name) && names.insert(assign::moodle_file_name(&name).to_lowercase())
         })
-        .take(rules.max_count as usize)
-        .map(Pick::Local)
         .collect()
+}
+
+fn linked_picks(snapshot: &Snapshot, id: i64, cx: &App) -> Vec<Pick> {
+    let max = snapshot.task(id).and_then(|t| t.files.as_ref()).map_or(0, |r| r.max_count as usize);
+    let status = snapshot.status.get(&id);
+    if status.is_none_or(assign::Status::holds_something) {
+        return Vec::new();
+    }
+    moodle_tasks::read(cx, |t| assign::prefill(status, linked_paths(snapshot, id, cx), t.drafts.declined.get(&id), max))
 }
 
 fn remote_picks(status: Option<&assign::Status>) -> Vec<Pick> {
@@ -554,6 +561,13 @@ impl SubmitView {
     }
 
     fn remove_pick(&mut self, id: i64, index: usize, cx: &mut Context<Self>) {
+        if let Some(Pick::Local(path)) = self.picks(id, cx).0.get(index).cloned()
+            && linked_paths(&self.snapshot(cx), id, cx).contains(&path)
+        {
+            moodle_tasks::keep_drafts(cx, |d| {
+                d.declined.entry(id).or_default().insert(path);
+            });
+        }
         self.set_picks(
             id,
             |picks| {
@@ -603,8 +617,9 @@ impl SubmitView {
         }
         let status = snapshot.status.get(&id).cloned();
         let me = cx.weak_entity();
+        let shown = (picks.clone(), text);
         super::sheets::show_sheet(440., window, cx, move |_, _| Confirm { task, status, picks, accepted: false, then: Some(Box::new(move |accept, cx| {
-            let _ = me.update(cx, |v, cx| v.send(id, true, accept, cx));
+            let _ = me.update(cx, |v, cx| v.send(id, true, accept, shown, cx));
         })) });
     }
 
@@ -617,17 +632,22 @@ impl SubmitView {
         if !task.drafts || !self.can_edit(id, cx) || !self.changed(id, cx) || !assign::check(task, &picks, &text).is_empty() {
             return;
         }
-        self.send(id, false, false, cx);
+        self.send(id, false, false, (picks, text), cx);
     }
 
-    fn send(&mut self, id: i64, hand_in: bool, accept: bool, cx: &mut Context<Self>) {
+    fn send(&mut self, id: i64, hand_in: bool, accept: bool, (picks, text): (Vec<Pick>, String), cx: &mut Context<Self>) {
         let snapshot = self.snapshot(cx);
         let Some(task) = snapshot.task(id).cloned() else { return };
         if self.sending.is_some() {
             return;
         }
-        let (picks, text) = self.picks(id, cx);
-        let changed = self.changed(id, cx) || snapshot.status.get(&id).is_none_or(|s| s.stage == Stage::New);
+        if !assign::check(&task, &picks, &text).is_empty() {
+            self.problem = Some((id, Problem::Other(tr("Die Auswahl hat sich geändert. Bitte noch einmal prüfen."))));
+            cx.notify();
+            return;
+        }
+        let status = snapshot.status.get(&id);
+        let changed = picks != remote_picks(status) || text.trim() != status.map(|s| s.text.trim().to_string()).unwrap_or_default() || status.is_none_or(|s| s.stage == Stage::New);
         let sizes: Vec<u64> = picks.iter().map(Pick::size).collect();
         let (cancel, file, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicU64::new(0)));
         let (stop, at, bytes) = (cancel.clone(), file.clone(), sent.clone());

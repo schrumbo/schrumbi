@@ -354,3 +354,99 @@ fn a_moodle_date_is_a_hint_until_the_user_takes_it_up() {
     let saved = std::fs::read_to_string(root.join(super::workspace::STATE_NAME)).unwrap();
     assert!(saved.contains("moodle.beispiel.de/5"), "{saved}");
 }
+
+fn moodle_library(name: &str) -> (PathBuf, Library) {
+    use super::model::{Module, ModuleLink, Semester, StudyConfig};
+    let root = folder(name);
+    let mut lib = open(&root);
+    let today = chrono::Local::now().date_naive();
+    let day = |d: i64| (today + chrono::Duration::days(d)).format("%Y-%m-%d").to_string();
+    lib.save_config(StudyConfig {
+        semesters: vec![Semester { id: "s".into(), start: day(-60), end: day(60), ..Default::default() }],
+        modules: vec![Module { id: "ana".into(), name: "Analysis".into(), semester: "s".into(), folder: "Analysis".into(), links: vec![ModuleLink { address: "https://moodle.beispiel.de/course/view.php?id=5".into(), ..Default::default() }], ..Default::default() }],
+        ..Default::default()
+    });
+    (root, lib)
+}
+
+#[test]
+fn moodle_tasks_off_the_planner_keep_their_own_ids() {
+    use super::model::{CoursePlan, Kind, ManualAssignment, Status};
+    use super::moodle::assign::{Snapshot, Task};
+    use std::sync::Arc;
+    let (_root, mut lib) = moodle_library("moodle-ids");
+    let due = chrono::Utc::now().timestamp() + 2 * 86400;
+    lib.add_manual(ManualAssignment { id: "a".into(), module: "ana".into(), title: "Kalender".into(), due: chrono::DateTime::from_timestamp(due, 0).unwrap(), kind: Kind::Submission, external_id: Some("77@moodle.beispiel.de".into()), ..Default::default() });
+    let task = |id: i64| Task { id, cmid: id + 100, course: 5, name: format!("Blatt {id}"), due, ..Default::default() };
+    lib.set_moodle(Some(Arc::new(Snapshot { site: "https://moodle.beispiel.de".into(), tasks: vec![task(1), task(2)], ..Default::default() })));
+    lib.set_course_plan(5, "Analysis", Some(CoursePlan::Off));
+    let (one, two) = (lib.moodle_deadline_id(1).unwrap(), lib.moodle_deadline_id(2).unwrap());
+    assert_ne!(one, two, "two tasks at the same time never share a calendar entry");
+    lib.set_status(Some(Status::Skipped), &two, true);
+    let marks = lib.moodle_marks();
+    assert!(marks.get(&2).is_some_and(|m| m.0), "a skip off the planner is seen");
+    assert!(!marks.get(&1).is_some_and(|m| m.0), "and only on its own task");
+    lib.set_status(Some(Status::Skipped), &one, true);
+    assert!(lib.moodle_marks().get(&1).is_some_and(|m| m.0), "also for a calendar entry's id");
+}
+
+#[test]
+fn a_hint_course_keeps_what_the_user_or_moodle_took_up() {
+    use super::model::{CoursePlan, Status};
+    use super::moodle::assign::{Snapshot, Stage, Status as Sub, Task};
+    use std::sync::Arc;
+    let (_root, mut lib) = moodle_library("moodle-taken-up");
+    let now = chrono::Utc::now().timestamp();
+    let task = |id: i64| Task { id, cmid: id + 100, course: 5, name: format!("Blatt {id}"), due: now - 86400, cutoff: now + 86400, ..Default::default() };
+    let mut snapshot = Snapshot { site: "https://moodle.beispiel.de".into(), tasks: vec![task(1), task(2)], ..Default::default() };
+    snapshot.status.insert(1, Sub { stage: Stage::Draft, text: "Lösung".into(), can_edit: true, ..Default::default() });
+    lib.set_moodle(Some(Arc::new(snapshot)));
+    lib.set_course_plan(5, "Analysis", Some(CoursePlan::Hint));
+    assert!(lib.assignment("moodle.101").is_some(), "a draft in Moodle keeps a passed hint");
+    assert!(lib.assignment("moodle.102").is_none());
+    assert!(!lib.moodle_quiet(1), "news about a task in Moodle's hands is not hushed");
+    assert!(lib.moodle_quiet(2));
+    lib.set_status(Some(Status::InProgress), "moodle.102", true);
+    assert!(!lib.moodle_quiet(2), "nor about one the user took up");
+}
+
+#[test]
+fn moodle_dates_lost_by_an_older_version_come_back() {
+    use super::moodle::assign::{Snapshot, Task};
+    use std::sync::Arc;
+    let (root, mut lib) = moodle_library("moodle-seen");
+    let now = chrono::Utc::now().timestamp();
+    let snapshot = |due: i64| Arc::new(Snapshot { site: "https://moodle.beispiel.de".into(), tasks: vec![Task { id: 1, cmid: 101, course: 5, name: "Blatt".into(), due, ..Default::default() }], ..Default::default() });
+    lib.set_moodle(Some(snapshot(now + 86400)));
+    lib.move_occurrence("moodle.101", Some(chrono::Utc::now() + chrono::Duration::days(5)));
+    let path = root.join(super::workspace::STATE_NAME);
+    let mut json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let state = json.as_object_mut().unwrap();
+    state.remove("moodleSeen");
+    state.insert("laterField".into(), serde_json::json!({"kept": true}));
+    std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+    let mut lib = open(&root);
+    lib.set_moodle(Some(snapshot(now + 86400)));
+    lib.set_moodle(Some(snapshot(now + 2 * 86400)));
+    assert_eq!(lib.moodle_due_changed("moodle.101"), Some(now + 2 * 86400), "a change after the loss is reported");
+    lib.keep_own_due("moodle.101");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("laterField") && saved.contains("kept"), "fields of a newer version survive: {saved}");
+}
+
+#[test]
+fn dragging_a_moodle_deadline_never_moves_its_calendar_entry() {
+    use super::model::{Kind, ManualAssignment};
+    use super::moodle::assign::{Snapshot, Task};
+    use std::sync::Arc;
+    let (_root, mut lib) = moodle_library("moodle-drag");
+    let due = chrono::Utc::now().timestamp() + 2 * 86400;
+    let at = chrono::DateTime::from_timestamp(due, 0).unwrap();
+    lib.add_manual(ManualAssignment { id: "a".into(), module: "ana".into(), title: "Kalender".into(), due: at, kind: Kind::Submission, external_id: Some("77@moodle.beispiel.de".into()), ..Default::default() });
+    lib.set_moodle(Some(Arc::new(Snapshot { site: "https://moodle.beispiel.de".into(), tasks: vec![Task { id: 1, cmid: 101, course: 5, name: "Blatt".into(), due, ..Default::default() }], ..Default::default() })));
+    assert!(lib.is_moodle("manual.a"));
+    let later = at + chrono::Duration::days(3);
+    lib.move_deadline("manual.a", later);
+    assert_eq!(lib.state.manual.iter().find(|m| m.id == "a").unwrap().due, at, "the hidden calendar entry stays");
+    assert_eq!(lib.assignment("manual.a").unwrap().due.timestamp(), later.timestamp(), "the drag is the user's own date");
+}

@@ -453,14 +453,7 @@ fn move_to_day(id: &str, date: NaiveDate, cx: &mut App) {
         if due.date_naive() == a.due.date_naive() {
             return;
         }
-        if a.is_manual() {
-            if let Some(mut manual) = l.manual_for(&a).cloned() {
-                manual.due = due.with_timezone(&Utc);
-                l.update_manual(manual);
-            }
-        } else {
-            l.move_occurrence(&id, Some(due.with_timezone(&Utc)));
-        }
+        l.move_deadline(&id, due.with_timezone(&Utc));
     });
 }
 
