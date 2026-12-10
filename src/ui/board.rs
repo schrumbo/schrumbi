@@ -424,6 +424,7 @@ fn chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
         .child(div().absolute().top(px(space::XS)).bottom(px(space::XS)).left(px(space::XS)).w(px(cal::EDGE)).rounded_full().bg(edge))
         .when(exam, |c| c.child(icon("graduation-cap", iconsize::XS, t.readable(tint))))
         .child(if e.status == Status::Skipped { title.line_through() } else { title })
+        .when(moodle, |c| c.child(super::widgets::moodle_mark(&a.id, t)))
         .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx));
     motion::flip(format!("mchip-{}", a.id), chip).into_any_element()
 }

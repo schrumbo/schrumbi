@@ -91,6 +91,9 @@ pub fn overlay(e: &mut Evaluation, task: &Task, snapshot: &Snapshot, now: i64) {
             *e = Evaluation { status: Status::Uploaded, is_override: false, completed_on_time: on_time, suggested: Vec::new(), ..std::mem::replace(e, Evaluation::empty()) };
         }
         Phase::Draft if matches!(e.status, Status::Open | Status::Overdue) => e.status = Status::InProgress,
+        Phase::Closed if !e.status.is_closed() => {
+            *e = Evaluation { status: Status::Skipped, is_override: false, suggested: Vec::new(), ..std::mem::replace(e, Evaluation::empty()) };
+        }
         _ => {}
     }
 }
@@ -192,6 +195,15 @@ mod tests {
         s.status.insert(1, Sub::default());
         overlay(&mut skipped, &t, &s, DUE + 10);
         assert_eq!(skipped.status, Status::Skipped, "the user's own choice stays while Moodle has nothing");
+    }
+
+    #[test]
+    fn a_closed_task_is_no_longer_overdue() {
+        let t = Task { cutoff: DUE + 5, ..task(1, 5, DUE) };
+        let s = snapshot(vec![t.clone()]);
+        let mut e = Evaluation { status: Status::Overdue, ..Evaluation::empty() };
+        overlay(&mut e, &t, &s, DUE + 10);
+        assert_eq!(e.status, Status::Skipped);
     }
 
     fn sample() -> Assignment {

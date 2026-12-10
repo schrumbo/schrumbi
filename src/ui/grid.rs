@@ -409,7 +409,7 @@ fn deadline_chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
                 .flex_col()
                 .gap(px(space::XXS))
                 .max_w(px(260.))
-                .child(if e.status == Status::Skipped { title.line_through() } else { title })
+                .child(div().flex().items_center().gap(px(space::XS)).min_w_0().child(if e.status == Status::Skipped { title.line_through() } else { title }).when(lib.is_moodle(&a.id), |d| d.child(super::widgets::moodle_mark(&a.id, t))))
                 .child(div().text_size(px(font::CAPTION)).truncate().text_color(if attention { if e.status == Status::Ready { t.blue } else { t.red } } else { t.secondary }).child(subtitle)),
         )
         .when(tracks, |c| file_target(c, a, t))

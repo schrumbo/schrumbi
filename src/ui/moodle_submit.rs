@@ -75,6 +75,15 @@ struct Item {
     group: Group,
 }
 
+/// What the list shows at one place: a group heading or an assignment with where it belongs.
+#[derive(Clone)]
+enum Entry {
+    Header(Group, usize),
+    Row(Item, String, Option<String>),
+}
+
+type Rows = (Arc<Snapshot>, (bool, i64, u64, usize), std::rc::Rc<Vec<Entry>>);
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Group {
     Week,
@@ -96,7 +105,8 @@ pub struct SubmitView {
     comment: Entity<TextareaState>,
     pending_text: Option<String>,
     pending_comment: Option<String>,
-    list_scroll: ScrollHandle,
+    rows_state: ListState,
+    rows: Option<Rows>,
     comments_typed: HashMap<i64, String>,
     sending: Option<Sending>,
     busy: Option<(i64, &'static str)>,
@@ -129,6 +139,10 @@ pub fn show_task(task: i64, cx: &mut App) {
     WANTED.with(|w| w.set(Some(task)));
     super::moodle_page::open_part(super::moodle_page::Part::Tasks, cx);
     with_view(cx, |v, _, cx| v.take_wanted(cx));
+}
+
+fn shown(cx: &App) -> bool {
+    super::moodle_page::part_is(super::moodle_page::Part::Tasks, cx)
 }
 
 fn ts(at: i64) -> Option<chrono::DateTime<Local>> {
@@ -263,7 +277,8 @@ impl SubmitView {
             comment,
             pending_text: None,
             pending_comment: None,
-            list_scroll: ScrollHandle::new(),
+            rows_state: ListState::new(0, ListAlignment::Top, px(400.)),
+            rows: None,
             comments_typed: HashMap::new(),
             sending: None,
             busy: None,
@@ -393,7 +408,7 @@ impl SubmitView {
 
     fn add(&mut self, id: i64, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
-        if paths.is_empty() {
+        if paths.is_empty() || !self.takes_files(id, cx) {
             return;
         }
         self.set_picks(
@@ -411,11 +426,15 @@ impl SubmitView {
 
     /// Opens the file chooser for the chosen assignment.
     pub fn choose(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.filter(|id| self.can_edit(*id, cx)) else { return };
+        let Some(id) = self.selected.filter(|id| shown(cx) && self.can_edit(*id, cx) && self.takes_files(*id, cx)) else { return };
         let me = cx.weak_entity();
         super::platform::pick(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(tr("Wählen").into()) }, cx, move |paths, cx| {
             let _ = me.update(cx, |v, cx| v.add(id, paths, cx));
         });
+    }
+
+    fn takes_files(&self, id: i64, cx: &App) -> bool {
+        self.snapshot(cx).task(id).is_some_and(|t| t.files.as_ref().is_some_and(|r| r.max_count > 0))
     }
 
     fn can_edit(&self, id: i64, cx: &App) -> bool {
@@ -470,7 +489,7 @@ impl SubmitView {
 
     /// Asks before handing in the chosen assignment, naming it, its files and the due date.
     pub fn ask_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected.filter(|_| shown(cx)) else { return };
         let snapshot = self.snapshot(cx);
         let Some(task) = snapshot.task(id).cloned() else { return };
         if !self.can_edit(id, cx) || moodle_tasks::read(cx, |t| t.problem.as_ref().is_some_and(|e| matches!(e, Error::Offline))) {
@@ -489,7 +508,7 @@ impl SubmitView {
 
     /// Saves the chosen files as a draft in Moodle without handing them in.
     pub fn save_draft(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected else { return };
+        let Some(id) = self.selected.filter(|_| shown(cx)) else { return };
         let snapshot = self.snapshot(cx);
         let Some(task) = snapshot.task(id) else { return };
         let (picks, text) = self.picks(id, cx);
@@ -785,19 +804,9 @@ impl SubmitView {
             None => 0,
         };
         self.select(Some(shown[next]), cx);
-        let mut child = 0;
-        let mut last = None;
-        for item in items(&snapshot, now) {
-            if last != Some(item.group) {
-                last = Some(item.group);
-                child += 1;
-            }
-            if item.id == shown[next] {
-                break;
-            }
-            child += 1;
+        if let Some(ix) = self.rows.as_ref().and_then(|(_, _, rows)| rows.iter().position(|e| matches!(e, Entry::Row(i, ..) if i.id == shown[next]))) {
+            self.rows_state.scroll_to_reveal_item(ix);
         }
-        self.list_scroll.scroll_to_item(child);
     }
 
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -820,68 +829,89 @@ impl SubmitView {
         cx.stop_propagation();
     }
 
-    fn list(&self, snapshot: &Snapshot, now: i64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn entries(&mut self, snapshot: &Arc<Snapshot>, now: i64, cx: &mut Context<Self>) -> std::rc::Rc<Vec<Entry>> {
+        let key = (self.done_open, now / 3600, state::lib(cx).read(cx).revision, self.courses.len());
+        if let Some((s, k, rows)) = &self.rows
+            && Arc::ptr_eq(s, snapshot)
+            && *k == key
+        {
+            return rows.clone();
+        }
         let all = items(snapshot, now);
-        let places: HashMap<i64, (String, Option<Hsla>)> = {
-            let lib = state::lib(cx).read(cx);
-            all.iter()
-                .filter_map(|i| snapshot.task(i.id))
-                .map(|task| {
-                    let module = lib.deadline_for_task(task.id).and_then(|id| lib.assignment(id)).and_then(|a| lib.module(a));
-                    let place = match module {
-                        Some(m) => (if m.name.trim().is_empty() { m.code.clone() } else { m.name.clone() }, Some(t.palette(&m.color))),
-                        None => (self.courses.get(&task.course).cloned().unwrap_or_default(), None),
-                    };
-                    (task.id, place)
-                })
-                .collect()
-        };
-        let mut col = div().flex().flex_col().pb(px(space::XL));
-        let mut last: Option<Group> = None;
+        let lib = state::lib(cx).read(cx);
         let done = all.iter().filter(|i| i.group == Group::Done).count();
-        for item in &all {
+        let mut out = Vec::with_capacity(all.len() + 3);
+        let mut last: Option<Group> = None;
+        for item in all {
             if last != Some(item.group) {
                 last = Some(item.group);
-                let label = match item.group {
+                out.push(Entry::Header(item.group, done));
+                if item.group == Group::Done && !self.done_open {
+                    break;
+                }
+            }
+            let Some(task) = snapshot.task(item.id) else { continue };
+            let module = lib.deadline_for_task(task.id).and_then(|id| lib.assignment(id)).and_then(|a| lib.module(a));
+            let (place, color) = match module {
+                Some(m) => (if m.name.trim().is_empty() { m.code.clone() } else { m.name.clone() }, Some(m.color.clone())),
+                None => (self.courses.get(&task.course).cloned().unwrap_or_default(), None),
+            };
+            out.push(Entry::Row(item, place, color));
+        }
+        let rows = std::rc::Rc::new(out);
+        self.rows_state.reset(rows.len());
+        self.rows = Some((snapshot.clone(), key, rows.clone()));
+        rows
+    }
+
+    fn list(&mut self, snapshot: &Arc<Snapshot>, now: i64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        if self.entries(snapshot, now, cx).is_empty() {
+            let again = Button::new("abgaben-check").small().label(tr("Jetzt prüfen")).on_click(|_, _, cx| moodle_tasks::check(true, cx));
+            return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t).child(div().pt(px(space::S)).child(again))).into_any_element();
+        }
+        div().id("abgaben-list").size_full().child(list(self.rows_state.clone(), cx.processor(|v, ix, _, cx| v.entry(ix, cx))).size_full()).into_any_element()
+    }
+
+    fn entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some((_, _, rows)) = self.rows.clone() else { return div().into_any_element() };
+        let Some(entry) = rows.get(ix) else { return div().into_any_element() };
+        let t = Theme::get(cx);
+        let last = ix + 1 == rows.len();
+        let element = match entry {
+            Entry::Header(group, done) => {
+                let label = match group {
                     Group::Week => tr("Diese Woche"),
                     Group::Later => tr("Später"),
                     Group::Done => trf("Vorbei (%@)", &[&done.to_string()]),
                 };
                 let header = div().px(px(space::L)).pt(px(space::L)).pb(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(t.secondary).child(label);
-                if item.group == Group::Done {
-                    let open = self.done_open;
-                    col = col.child(
-                        div()
-                            .id("abgaben-done")
-                            .flex()
-                            .items_center()
-                            .gap(px(space::XS))
-                            .cursor_pointer()
-                            .key_nav()
-                            .soft(t.ink.opacity(tint::QUIET_BOX), 0.)
-                            .on_click(cx.listener(|v, _, _, cx| {
-                                v.done_open = !v.done_open;
-                                cx.notify();
-                            }))
-                            .child(header.flex_1())
-                            .child(div().pr(px(space::L)).pt(px(space::L)).child(super::motion::chevron("abgaben-done-chevron", open, t.secondary))),
-                    );
-                    if !open {
-                        break;
-                    }
+                if *group == Group::Done {
+                    div()
+                        .id("abgaben-done")
+                        .flex()
+                        .items_center()
+                        .gap(px(space::XS))
+                        .cursor_pointer()
+                        .key_nav()
+                        .soft(t.ink.opacity(tint::QUIET_BOX), 0.)
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.done_open = !v.done_open;
+                            cx.notify();
+                        }))
+                        .child(header.flex_1())
+                        .child(div().pr(px(space::L)).pt(px(space::L)).child(super::motion::chevron("abgaben-done-chevron", self.done_open, t.secondary)))
+                        .into_any_element()
                 } else {
-                    col = col.child(header);
+                    header.into_any_element()
                 }
             }
-            let Some(task) = snapshot.task(item.id) else { continue };
-            let (place, color) = places.get(&task.id).cloned().unwrap_or_default();
-            col = col.child(self.row(task, item, place, color, snapshot, t, cx));
-        }
-        if all.is_empty() {
-            let again = Button::new("abgaben-check").small().label(tr("Jetzt prüfen")).on_click(|_, _, cx| moodle_tasks::check(true, cx));
-            return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t).child(div().pt(px(space::S)).child(again))).into_any_element();
-        }
-        col.id("abgaben-list").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).into_any_element()
+            Entry::Row(item, place, color) => {
+                let snapshot = self.snapshot(cx);
+                let Some(task) = snapshot.task(item.id) else { return div().into_any_element() };
+                self.row(task, item, place.clone(), color.as_ref().map(|c| t.palette(c)), &snapshot, &t, cx)
+            }
+        };
+        div().w_full().flex().flex_col().when(last, |d| d.pb(px(space::XL))).child(element).into_any_element()
     }
 
     #[allow(clippy::too_many_arguments)]
