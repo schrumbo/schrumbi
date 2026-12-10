@@ -92,6 +92,10 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("autosave", "Sichern"),
     ("benachrichtigung", "Mitteilungen vor Deadlines"),
     ("notification", "Mitteilungen vor Deadlines"),
+    ("warn", "Überfällige Fristen rot warnen"),
+    ("rot", "Überfällige Fristen rot warnen"),
+    ("ruhig", "Überfällige Fristen rot warnen"),
+    ("überfällig", "Überfällige Fristen rot warnen"),
     ("ics", "Kalenderdatei aktuell halten"),
     ("apple", "Mit Apple Kalender abgleichen"),
     ("icloud", "Mit Apple Kalender abgleichen"),
@@ -171,6 +175,7 @@ const SEARCHABLE: &[(&str, Tab)] = &[
     ("Mitteilungen vor Deadlines", Tab::General),
     ("Erinnern", Tab::General),
     ("Zusätzlich am Vortag (Pflichtabgaben)", Tab::General),
+    ("Überfällige Fristen rot warnen", Tab::General),
     ("Aus Moodle", Tab::General),
     ("Abgaben aus Moodle", Tab::General),
     ("Kalenderdatei aktuell halten", Tab::General),
@@ -1098,6 +1103,7 @@ impl Settings {
                     prefs::update(|p| p.reminder_day_before = v);
                     state::sync_reminders(cx);
                 }), t),
+                row(tr("Überfällige Fristen rot warnen"), Switch::new("g-warnings").checked(p.deadline_warnings).on_click(|v, _, cx| set_deadline_warnings(*v, cx)), t),
             ],
             t,
         );
@@ -3031,4 +3037,17 @@ mod tests {
             assert!(SEARCHABLE.iter().any(|(k, _)| k == target), "{word} points nowhere");
         }
     }
+}
+
+/// Switches the red and bold deadline warnings on or off everywhere, undoable from the confirmation.
+pub fn set_deadline_warnings(on: bool, cx: &mut App) {
+    prefs::update(|p| p.deadline_warnings = on);
+    let message = if on { tr("Überfällige Fristen werden wieder rot gewarnt") } else { tr("Fristen werden ruhig angezeigt") };
+    act(cx, |l| {
+        l.reevaluate();
+        l.notify(message, if on { "circle-alert" } else { "bell-off" }, None, Some(Box::new(move |l: &mut crate::core::library::Library| {
+            prefs::update(|p| p.deadline_warnings = !on);
+            l.reevaluate();
+        })));
+    });
 }

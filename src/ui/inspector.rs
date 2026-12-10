@@ -11,7 +11,7 @@ use gpui_kit::*;
 
 use super::state::{self, act};
 use super::motion::Soft;
-use super::theme::{Theme, font, radius, space, iconsize};
+use super::theme::{Theme, font, radius, space, iconsize, tint};
 use super::widgets::*;
 use crate::core::day;
 use crate::core::filing::FileRole;
@@ -154,8 +154,10 @@ impl Inspector {
     }
 }
 
+const LEAD: f32 = 18.;
+
 fn info_row(icon_name: &str, text: String, tint: Option<Hsla>, t: &Theme) -> Div {
-    div().flex().items_center().gap(px(space::S)).child(div().w(px(18.)).flex().justify_center().child(icon(icon_name, iconsize::S, tint.unwrap_or(t.secondary)))).child(div().text_color(tint.unwrap_or(t.primary)).child(text))
+    div().flex().items_center().gap(px(space::S)).child(div().w(px(LEAD)).flex().justify_center().child(icon(icon_name, iconsize::S, tint.unwrap_or(t.secondary)))).child(div().text_color(tint.unwrap_or(t.primary)).child(text))
 }
 
 fn status_color(s: Status, t: &Theme) -> Hsla {
@@ -259,16 +261,19 @@ fn details(l: &Library, a: &Assignment, t: &Theme, note: &Entity<TextareaState>,
         }));
     }
 
-    let due_row: AnyElement = if a.is_manual() || l.is_moodle(&a.id) {
-        info_row("calendar", day::due(a.due, l.now), None, t).into_any_element()
+    let moodle = l.is_moodle(&a.id);
+    let due_text = if moodle && a.is_moved { format!("{} · {}", day::due(a.due, l.now), tr("eigene Frist")) } else { day::due(a.due, l.now) };
+    let due_row: AnyElement = if a.is_manual() && !moodle {
+        info_row("calendar", due_text, None, t).into_any_element()
     } else {
         let move_id = id.clone();
-        div().id("due-row").w_full().rounded(px(radius::INNER)).soft(t.ink.opacity(0.06), radius::INNER).cursor_pointer().key_nav().tooltip(tip(tr("Termin verschieben"))).on_click(move |_, _, cx| act(cx, |l| l.reschedule_id = Some(move_id.clone()))).child(info_row("calendar", day::due(a.due, l.now), None, t)).into_any_element()
+        let hint = if moodle { tr("Eigene Frist setzen") } else { tr("Termin verschieben") };
+        div().id("due-row").w_full().rounded(px(radius::INNER)).soft(t.ink.opacity(0.06), radius::INNER).cursor_pointer().key_nav().tooltip(tip(hint)).on_click(move |_, _, cx| act(cx, |l| l.reschedule_id = Some(move_id.clone()))).child(info_row("calendar", due_text, None, t)).into_any_element()
     };
     let mut info = div().flex().flex_col().gap(px(space::S)).child(due_row).child(info_row(
         "clock",
         day::countdown(a.due, l.now),
-        l.needs_action(a).then_some(t.red),
+        l.needs_action(a).then(|| super::widgets::alarm(l, t)),
         t,
     ));
     let status_text = e.status.label() + &if e.is_override { tr(" · manuell") } else { String::new() };
@@ -276,8 +281,46 @@ fn details(l: &Library, a: &Assignment, t: &Theme, note: &Entity<TextareaState>,
     if a.optional {
         info = info.child(info_row("circle-help", tr("Optional – nicht jede Woche"), None, t));
     }
-    if a.is_moved {
+    if moodle && a.is_moved {
+        let original = l.moodle_due(&a.id).and_then(super::moodle_submit::ts).map_or_else(|| tr("Moodle: ohne Frist"), |d| trf("Moodle: %@", &[&day::due(d, l.now)]));
+        info = info.child(div().pl(px(LEAD + space::S)).text_size(px(font::CAPTION)).text_color(t.secondary).child(original));
+        if let Some(changed) = l.moodle_due_changed(&a.id) {
+            let (take, keep) = (id.clone(), id.clone());
+            let when = super::moodle_submit::ts(changed).map_or_else(|| tr("ohne Frist"), |d| day::due(d, l.now));
+            info = info.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(space::S))
+                    .p(px(space::S))
+                    .rounded(px(radius::INNER))
+                    .bg(t.ink.opacity(tint::QUIET_BOX))
+                    .child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).child(trf("Moodle hat die Frist geändert: %@", &[&when])))
+                    .child(Button::new("moodle-due-take").small().label(tr("Übernehmen")).on_click(move |_, _, cx| act(cx, |l| l.move_occurrence(&take, None))))
+                    .child(Button::new("moodle-due-keep").small().ghost().icon(menu_icon("x")).tooltip(tr("Eigene Frist behalten")).on_click(move |_, _, cx| act(cx, |l| l.keep_own_due(&keep)))),
+            );
+        }
+    } else if a.is_moved {
         info = info.child(info_row("calendar-clock", tr("Termin verschoben"), Some(t.orange), t));
+    }
+    if let Some(course) = l.moodle_task(&a.id).map(|task| task.course) {
+        use crate::core::model::CoursePlan;
+        let label = match l.course_plan(course) {
+            None => tr("Einplanen"),
+            Some(CoursePlan::Hint) => tr("Nur als Hinweis"),
+            Some(CoursePlan::Off) => tr("Nicht einplanen"),
+        };
+        let name = module.map(|m| m.name.clone()).unwrap_or_default();
+        info = info.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .child(div().w(px(LEAD)).flex().justify_center().child(icon("calendar-check", iconsize::S, t.secondary)))
+                .child(div().text_color(t.secondary).child(tr("Fristen dieses Kurses")))
+                .child(Button::new("course-plan").small().ghost().label(label).dropdown_caret(true).dropdown_menu(move |m, _, cx| super::widgets::course_plan_items(m, course, name.clone(), cx))),
+        );
     }
 
     let primary = if l.is_moodle(&a.id) {
@@ -307,7 +350,7 @@ fn details(l: &Library, a: &Assignment, t: &Theme, note: &Entity<TextareaState>,
         div().flex_1().child(Button::new("reset").w_full().icon(menu_icon("undo-2")).label(tr("Zurücksetzen")).on_click(move |_, _, cx| act(cx, |l| l.set_status(None, &reset, true))))
     };
     let menu_id = id.clone();
-    let actions = div().flex().items_center().gap(px(space::S)).child(primary).child(Button::new("more").icon(menu_icon("ellipsis")).tooltip(tr("Mehr")).dropdown_menu(move |menu, _, cx| status_menu(menu, &menu_id, cx)));
+    let actions = div().flex().items_center().gap(px(space::S)).child(primary).child(Button::new("more").icon(menu_icon("ellipsis")).tooltip(tr("Mehr")).dropdown_menu(move |menu, window, cx| status_menu(menu, &menu_id, window, cx)));
 
     let mut col = div()
         .flex()

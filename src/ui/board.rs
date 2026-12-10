@@ -425,7 +425,7 @@ fn chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
         .when(exam, |c| c.child(icon("graduation-cap", iconsize::XS, t.readable(tint))))
         .child(if e.status == Status::Skipped { title.line_through() } else { title })
         .when(moodle, |c| c.child(super::widgets::moodle_mark(&a.id, t)))
-        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx));
+        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx));
     motion::flip(format!("mchip-{}", a.id), chip).into_any_element()
 }
 
@@ -448,7 +448,7 @@ impl Render for DraggedCard {
 fn move_to_day(id: &str, date: NaiveDate, cx: &mut App) {
     let id = id.to_string();
     act(cx, |l| {
-        let Some(a) = l.assignment(&id).cloned().filter(|a| !l.is_moodle(&a.id)) else { return };
+        let Some(a) = l.assignment(&id).cloned() else { return };
         let Some(due) = calendar::same_time_on(a.due, date) else { return };
         if due.date_naive() == a.due.date_naive() {
             return;
@@ -699,5 +699,5 @@ pub fn deadline_card(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
     if tracks {
         card = file_target(card, a, t);
     }
-    super::motion::flip(format!("card-{}", a.id), card.context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx))).into_any_element()
+    super::motion::flip(format!("card-{}", a.id), card.context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx))).into_any_element()
 }

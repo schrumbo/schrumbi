@@ -262,6 +262,12 @@ pub fn check(full: bool, cx: &mut App) {
                 publish(cx);
             }
             drafts_for_site(cx);
+            let quiet = |n: &assign::News| matches!(n.kind, Some(assign::Kind::NewTask | assign::Kind::DueSoon | assign::Kind::Changed)) && state::read(cx, |l| l.moodle_quiet(n.task));
+            let hushed: Vec<String> = alerts.iter().filter(|n| quiet(n)).map(|n| n.key.clone()).collect();
+            alerts.retain(|n| !hushed.contains(&n.key));
+            if !hushed.is_empty() {
+                mark_read(hushed, cx);
+            }
             alert(alerts, cx);
             if again {
                 check(false, cx);

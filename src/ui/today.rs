@@ -241,7 +241,7 @@ fn chips(lib: &Library, items: &[&Assignment], t: &Theme) -> Div {
             .child(div().text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).child(module_tag(&m.map_or("?".to_string(), |m| m.badge()), tint)))
             .child(div().text_size(px(font::CALLOUT)).child(a.title.clone()))
             .child(caption(day::day_label(a.due, lib.now), t))
-            .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx));
+            .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx));
         super::motion::flip(format!("chip-{}", a.id), chip)
     }))
 }

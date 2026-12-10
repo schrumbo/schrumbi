@@ -4,7 +4,7 @@
 
 | Seite | Hier stellst du ein |
 |---|---|
-| {ui:Allgemein} | Erscheinungsbild, eigene Designs, Sprache, Namensmuster, Seitenleiste, Erinnerungen |
+| {ui:Allgemein} | Erscheinungsbild, eigene Designs, Sprache, Namensmuster, Seitenleiste, Erinnerungen, Warnfarben |
 | {ui:Semester} | Vorlesungszeit, Pausen, Feiertage |
 | {ui:Module} | Kürzel, Ordner, Links, wiederkehrende Deadlines, Stundenplan |
 | {ui:Notizen} | Editor, Schriftgröße, eigenes Wörterbuch, Sichern, PDF-Export, Obsidian |

@@ -39,6 +39,12 @@ Events land in the matching module if its code or name appears in the course. Ot
 - Date from a rule: {ui:Termin verschieben…} in the entry's right-click menu. {ui:Ursprünglicher Termin} restores the old date.
 - Your own and imported entries: change the date directly in the details under {ui:Fällig}.
 
+## Ignore Deadlines
+
+- Right-click the entry → {ui:Entfällt}: no warning, no reminder, never counts as missed. The entry then shows under {ui:Erledigt}. Undo in the notice at the bottom or with {ui:Wieder offen}.
+- Palette: {ui:Entfällt – nicht mehr warnen} for the selected entry.
+- {key:OpenSettings} → {ui:Allgemein} → {ui:Überfällige Fristen rot warnen} off: every deadline shows calmly, without red, and nothing counts as missed. In the palette: {ui:Fristen ruhig anzeigen (Warnfarben aus)}.
+
 ## Calendar
 
 - {ui:Kalender exportieren (.ics)…} writes the current semester's dates and your timetable to a file.

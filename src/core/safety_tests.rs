@@ -296,3 +296,61 @@ fn saving_after_the_study_folder_disappeared_names_the_missing_folder() {
     assert_eq!(lib.last_error.as_deref(), Some(say.as_str()));
     assert!(!root.exists(), "no folder is created behind the user's back");
 }
+
+#[test]
+fn a_moodle_date_is_a_hint_until_the_user_takes_it_up() {
+    use super::model::{CoursePlan, Module, ModuleLink, Semester, Status, StudyConfig};
+    use super::moodle::assign::{Snapshot, Task};
+    use std::sync::Arc;
+    let root = folder("moodle-hint");
+    let mut lib = open(&root);
+    let today = chrono::Local::now().date_naive();
+    let day = |d: i64| (today + chrono::Duration::days(d)).format("%Y-%m-%d").to_string();
+    lib.save_config(StudyConfig {
+        semesters: vec![Semester { id: "s".into(), start: day(-60), end: day(60), ..Default::default() }],
+        modules: vec![Module { id: "ana".into(), name: "Analysis".into(), semester: "s".into(), folder: "Analysis".into(), links: vec![ModuleLink { address: "https://moodle.beispiel.de/course/view.php?id=5".into(), ..Default::default() }], ..Default::default() }],
+        ..Default::default()
+    });
+    let now = chrono::Utc::now().timestamp();
+    let task = |id: i64, due: i64| Task { id, cmid: id + 100, course: 5, name: format!("Blatt {id}"), due, ..Default::default() };
+    let snapshot = |due: i64| Arc::new(Snapshot { site: "https://moodle.beispiel.de".into(), tasks: vec![task(1, due), task(2, now - 3 * 86400), task(3, 0)], ..Default::default() });
+    lib.set_moodle(Some(snapshot(now - 2 * 86400)));
+    let a = lib.assignment("moodle.101").cloned().unwrap();
+    assert_eq!(lib.status(&a), Status::Open, "a passed Moodle date nobody took up is no alarm");
+    assert!(!lib.needs_action(&a) && lib.action_items().is_empty());
+    assert!(lib.assignment("moodle.103").is_none(), "no date, no place in the planner");
+    assert_eq!(lib.course_question(), Some(5));
+
+    lib.set_status(Some(Status::Skipped), "moodle.101", true);
+    assert_eq!(lib.status(&a), Status::Skipped);
+    assert!(lib.moodle_quiet(1));
+    lib.undo();
+    assert_eq!(lib.status(&a), Status::Open);
+
+    let own = chrono::Utc::now() - chrono::Duration::days(1);
+    lib.move_occurrence("moodle.101", Some(own));
+    let a = lib.assignment("moodle.101").cloned().unwrap();
+    assert_eq!(a.due.timestamp(), own.timestamp());
+    assert!(lib.needs_action(&a), "a date the user set is meant");
+    assert_eq!(lib.moodle_due_changed("moodle.101"), None);
+    lib.set_moodle(Some(snapshot(now + 86400)));
+    assert_eq!(lib.moodle_due_changed("moodle.101"), Some(now + 86400));
+    assert_eq!(lib.assignment("moodle.101").unwrap().due.timestamp(), own.timestamp(), "Moodle's change never overrides");
+    lib.keep_own_due("moodle.101");
+    assert_eq!(lib.moodle_due_changed("moodle.101"), None);
+
+    let id = lib.moodle_deadline_id(3).unwrap();
+    lib.move_occurrence(&id, Some(chrono::Utc::now() + chrono::Duration::days(4)));
+    assert!(lib.assignment(&id).is_some(), "an own date puts a task without one into the planner");
+
+    lib.set_course_plan(5, "Analysis", Some(CoursePlan::Off));
+    assert!(lib.assignment("moodle.102").is_none());
+    assert!(lib.assignment("moodle.101").is_some(), "own dates stay");
+    assert_eq!(lib.course_question(), None);
+    lib.set_course_plan(5, "Analysis", Some(CoursePlan::Hint));
+    lib.move_occurrence("moodle.101", None);
+    let a = lib.assignment("moodle.101").cloned().unwrap();
+    assert!(a.optional && !lib.needs_action(&a));
+    let saved = std::fs::read_to_string(root.join(super::workspace::STATE_NAME)).unwrap();
+    assert!(saved.contains("moodle.beispiel.de/5"), "{saved}");
+}

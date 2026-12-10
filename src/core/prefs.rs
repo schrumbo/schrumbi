@@ -170,6 +170,8 @@ pub struct Prefs {
     pub reminders_enabled: bool,
     pub reminder_hours: i64,
     pub reminder_day_before: bool,
+    /// Passed and close deadlines stand out in red and bold; off shows every date calmly and counts nothing as missed.
+    pub deadline_warnings: bool,
     /// UI language code; empty follows the system.
     pub language: String,
     pub note_accent: String,
@@ -308,6 +310,7 @@ impl Default for Prefs {
             reminders_enabled: true,
             reminder_hours: 3,
             reminder_day_before: true,
+            deadline_warnings: true,
             language: String::new(),
             note_accent: DEFAULT_ACCENT.into(),
             pdf_positions: Default::default(),

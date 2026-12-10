@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use chrono::{DateTime, Local, NaiveDate, Utc};
@@ -603,6 +603,25 @@ pub struct StudyState {
     /// The setup list was closed on one of the devices.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub setup_dismissed: bool,
+    /// How the deadlines of a Moodle course count, by `host/course`; a missing course is planned.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub moodle_courses: BTreeMap<String, CoursePlan>,
+    /// Moodle courses whose quiet question was answered or closed, by `host/course`.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub moodle_asked: BTreeSet<String>,
+    /// The Moodle date a deadline had when the user gave it their own, to notice when Moodle changes it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub moodle_seen: BTreeMap<String, i64>,
+}
+
+/// How much the dates of a Moodle course mean to the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CoursePlan {
+    /// Shown as a hint that counts nowhere and leaves once its date passed.
+    Hint,
+    /// Kept to the Moodle page.
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -361,6 +361,8 @@ pub struct Library {
     pub changed_lines: Option<(PathBuf, Vec<(usize, usize)>)>,
     pub show_palette: bool,
     pub show_overdue: bool,
+    /// The user switched deadline warnings off: nothing counts as missed and dates show calmly.
+    pub calm: bool,
     pub show_unconfirmed: bool,
     pub show_shortcuts: bool,
     pub new_note: Option<NewNoteRequest>,
@@ -553,6 +555,7 @@ impl Library {
             changed_lines: None,
             show_palette: false,
             show_overdue: false,
+            calm: false,
             show_unconfirmed: false,
             show_shortcuts: false,
             new_note: None,
@@ -1810,7 +1813,7 @@ impl Library {
         self.is_vault = root.join(".obsidian").is_dir() || self.external_vault().is_some();
         let mut fresh = schedule::assignments(&config, &self.state, &root);
         let semester = config.current_semester(self.now).map(|s| s.id.clone());
-        self.moodle_owned = self.moodle.as_ref().map(|s| crate::core::moodle::plan::merge(&mut fresh, s, &config, &self.state.manual, &root, semester.as_deref())).unwrap_or_default();
+        self.moodle_owned = self.moodle.as_ref().map(|s| crate::core::moodle::plan::merge(&mut fresh, s, &config, &self.state, &root, semester.as_deref(), self.now.timestamp())).unwrap_or_default();
         if fresh != self.assignments {
             self.assignments = fresh;
         }
@@ -1825,11 +1828,23 @@ impl Library {
     pub fn reevaluate(&mut self) {
         let Some(config) = self.config.as_ref() else { return };
         self.evaluations = scanner::evaluate(&self.assignments, &self.listings, config, &self.state, self.now, self.root.as_deref(), &self.gone_links);
+        self.calm = !prefs::with(|p| p.deadline_warnings);
         if let Some(snapshot) = &self.moodle {
             for (id, task) in &self.moodle_owned {
                 if let (Some(e), Some(task)) = (self.evaluations.get_mut(id), snapshot.task(*task)) {
                     crate::core::moodle::plan::overlay(e, task, snapshot, self.now.timestamp());
                 }
+            }
+            let untouched: Vec<String> = self.moodle_owned.keys().filter(|id| !self.moodle_confirmed(id)).cloned().collect();
+            for id in untouched {
+                if let Some(e) = self.evaluations.get_mut(&id).filter(|e| e.status == Status::Overdue) {
+                    e.status = Status::Open;
+                }
+            }
+        }
+        if self.calm {
+            for e in self.evaluations.values_mut().filter(|e| e.status == Status::Overdue) {
+                e.status = Status::Open;
             }
         }
         let mut actions: Vec<Assignment> = self.assignments.iter().filter(|a| self.needs_action(a)).cloned().collect();
@@ -2156,9 +2171,137 @@ impl Library {
         self.moodle.as_ref().map_or(0, |s| s.unread())
     }
 
-    /// Whether the deadline comes from a Moodle assignment, so it is handed in there and cannot be moved here.
+    /// Whether the deadline comes from a Moodle assignment, so it is handed in there.
     pub fn is_moodle(&self, id: &str) -> bool {
         self.moodle_owned.contains_key(id)
+    }
+
+    /// Whether the user took up a Moodle deadline: gave it a status or a date, linked a file, or Moodle holds a draft.
+    /// Until then its date is only Moodle's guess and passing it raises no alarm.
+    pub fn moodle_confirmed(&self, id: &str) -> bool {
+        self.state.overrides.contains_key(id) || self.state.moved.contains_key(id) || self.state.linked_files.get(id).is_some_and(|l| !l.is_empty()) || self.evaluations.get(id).is_some_and(|e| matches!(e.status, Status::InProgress | Status::Uploaded | Status::Done))
+    }
+
+    /// The planner id of a Moodle assignment, also before it has a date; `None` when its course belongs to no module.
+    pub fn moodle_deadline_id(&self, task: i64) -> Option<String> {
+        if let Some(id) = self.deadline_for_task(task) {
+            return Some(id.to_string());
+        }
+        let (snapshot, config) = (self.moodle.as_ref()?, self.config.as_ref()?);
+        let semester = config.current_semester(self.now).map(|s| s.id.clone());
+        crate::core::moodle::plan::planner_id(snapshot.task(task)?, snapshot, config, &self.state.manual, semester.as_deref())
+    }
+
+    /// The Moodle assignment behind a planner id, also one that has no date in the planner yet.
+    pub fn moodle_task_of(&self, id: &str) -> Option<&crate::core::moodle::assign::Task> {
+        let snapshot = self.moodle.as_ref()?;
+        self.moodle_task(id).or_else(|| snapshot.tasks.iter().find(|t| self.moodle_deadline_id(t.id).as_deref() == Some(id)))
+    }
+
+    /// Moodle's own date for a deadline that comes from Moodle, 0 when Moodle names none.
+    pub fn moodle_due(&self, id: &str) -> Option<i64> {
+        let task = self.moodle_task_of(id)?;
+        Some(task.due_for(self.moodle.as_ref()?.status.get(&task.id)))
+    }
+
+    /// Moodle's new date when it changed after the user set their own.
+    pub fn moodle_due_changed(&self, id: &str) -> Option<i64> {
+        let seen = *self.state.moodle_seen.get(id)?;
+        let now = self.moodle_due(id)?;
+        (self.state.moved.contains_key(id) && now != seen).then_some(now)
+    }
+
+    /// Keeps the user's own date and stops pointing at Moodle's change.
+    pub fn keep_own_due(&mut self, id: &str) {
+        let Some(now) = self.moodle_due(id) else { return };
+        let before = self.state_snapshot();
+        self.state.moodle_seen.insert(id.into(), now);
+        self.save_state();
+        self.refresh();
+        self.commit(tr("Eigene Frist bleibt"), "calendar-check", vec![before]);
+    }
+
+    fn moodle_course_key(&self, course: i64) -> Option<String> {
+        let site = crate::core::moodle::Site::parse(&self.moodle.as_ref()?.site).ok()?;
+        Some(crate::core::moodle::plan::course_key(&site, course))
+    }
+
+    /// How the deadlines of a Moodle course count; `None` means planned like any other.
+    pub fn course_plan(&self, course: i64) -> Option<CoursePlan> {
+        self.state.moodle_courses.get(&self.moodle_course_key(course)?).copied()
+    }
+
+    /// Sets how the deadlines of a Moodle course count, undoably; `name` words the confirmation.
+    pub fn set_course_plan(&mut self, course: i64, name: &str, plan: Option<CoursePlan>) {
+        let Some(key) = self.moodle_course_key(course) else { return };
+        let before = self.state_snapshot();
+        match plan {
+            Some(p) => self.state.moodle_courses.insert(key.clone(), p),
+            None => self.state.moodle_courses.remove(&key),
+        };
+        self.state.moodle_asked.insert(key);
+        self.save_state();
+        self.refresh();
+        let message = match plan {
+            Some(CoursePlan::Hint) => trf("Fristen aus „%@“ nur als Hinweis", &[&name]),
+            Some(CoursePlan::Off) => trf("Fristen aus „%@“ nicht eingeplant", &[&name]),
+            None => trf("Fristen aus „%@“ eingeplant", &[&name]),
+        };
+        self.commit(message, "calendar-check", vec![before]);
+    }
+
+    /// Closes the quiet question for a course for good.
+    pub fn dismiss_course_question(&mut self, course: i64) {
+        let Some(key) = self.moodle_course_key(course) else { return };
+        if self.state.moodle_asked.insert(key) {
+            self.save_state();
+            self.changed();
+        }
+    }
+
+    /// The course worth one quiet question: two of its dates passed with nothing to do, or the user said so twice.
+    pub fn course_question(&self) -> Option<i64> {
+        let snapshot = self.moodle.as_ref()?;
+        let now = self.now.timestamp();
+        let mut empty: HashMap<i64, usize> = HashMap::new();
+        let ids: HashMap<i64, &String> = self.moodle_owned.iter().map(|(id, t)| (*t, id)).collect();
+        for task in &snapshot.tasks {
+            let Some(id) = ids.get(&task.id).copied() else { continue };
+            let status = snapshot.status.get(&task.id);
+            let skipped = self.state.overrides.get(id).is_some_and(|o| o.status == Status::Skipped);
+            let handed = matches!(task.phase(status, now), crate::core::moodle::assign::Phase::Submitted | crate::core::moodle::assign::Phase::Graded);
+            let due = task.due_for(status);
+            if skipped || (!handed && due > 0 && due < now && !self.moodle_confirmed(id)) {
+                *empty.entry(task.course).or_default() += 1;
+            }
+        }
+        let mut found: Vec<i64> = empty.into_iter().filter(|(c, n)| *n >= 2 && self.moodle_course_key(*c).is_some_and(|k| !self.state.moodle_asked.contains(&k) && !self.state.moodle_courses.contains_key(&k))).map(|(c, _)| c).collect();
+        found.sort_unstable();
+        found.first().copied()
+    }
+
+    /// What the user decided per Moodle assignment, by task: whether it was skipped, and their own date.
+    pub fn moodle_marks(&self) -> HashMap<i64, (bool, Option<i64>)> {
+        let Some(snapshot) = self.moodle.as_ref() else { return HashMap::new() };
+        let task_of = |id: &str| self.moodle_owned.get(id).copied().or_else(|| id.strip_prefix("moodle.")?.parse().ok().and_then(|c| snapshot.task_by_cmid(c)).map(|t| t.id));
+        let mut out: HashMap<i64, (bool, Option<i64>)> = HashMap::new();
+        for (id, o) in self.state.overrides.iter().filter(|(_, o)| o.status == Status::Skipped) {
+            if let Some(task) = task_of(id) {
+                out.entry(task).or_default().0 = o.status == Status::Skipped;
+            }
+        }
+        for (id, d) in &self.state.moved {
+            if let Some(task) = task_of(id) {
+                out.entry(task).or_default().1 = Some(d.timestamp());
+            }
+        }
+        out
+    }
+
+    /// Whether news about an assignment's date may stay quiet: its course counts as a hint or is off, or it was skipped.
+    pub fn moodle_quiet(&self, task: i64) -> bool {
+        let course = self.moodle.as_ref().and_then(|s| s.task(task)).map(|t| t.course);
+        course.is_some_and(|c| self.course_plan(c).is_some()) || self.deadline_for_task(task).is_some_and(|id| self.state.overrides.get(id).is_some_and(|o| o.status == Status::Skipped))
     }
 
     /// The deadline that stands for a Moodle assignment in the planner.
@@ -2335,7 +2478,10 @@ impl Library {
 
     /// Past deadlines that still need something from the user.
     pub fn needs_action(&self, a: &Assignment) -> bool {
-        self.now > a.due && !self.is_done(a)
+        if self.calm {
+            return self.now > a.due && self.status(a) == Status::Ready;
+        }
+        self.now > a.due && !self.is_done(a) && !(self.is_moodle(&a.id) && (a.optional || !self.moodle_confirmed(&a.id)))
     }
 
     pub fn upcoming(&self) -> Vec<&Assignment> {
@@ -3090,10 +3236,7 @@ impl Library {
     // MARK: Mutations
 
     pub fn set_status(&mut self, status: Option<Status>, id: &str, announce: bool) {
-        if self.is_moodle(id) && status.is_some() {
-            return;
-        }
-        let Some(a) = self.assignment(id).cloned() else { return };
+        let Some(title) = self.assignment(id).map(|a| a.title.clone()).or_else(|| self.moodle_task_of(id).map(|t| t.name.clone())) else { return };
         let before = self.state_snapshot();
         match status {
             Some(s) => self.state.overrides.insert(id.into(), Override { status: s, date: Utc::now() }),
@@ -3108,13 +3251,13 @@ impl Library {
             return;
         }
         let label = status.or_else(|| self.assignment(id).map(|a| self.status(a))).map_or_else(|| tr("Automatisch"), Status::label);
-        let message = if matches!(status, Some(Status::Done | Status::Uploaded)) { trf("%@ erledigt", &[&a.title]) } else { trf("%@: %@", &[&a.title, &label]) };
+        let message = if matches!(status, Some(Status::Done | Status::Uploaded)) { trf("%@ erledigt", &[&title]) } else { trf("%@: %@", &[&title, &label]) };
         self.commit(message, status.map_or("undo-2", Status::icon), vec![before]);
     }
 
     pub fn toggle_done(&mut self, id: &str) {
         let Some(a) = self.assignment(id) else { return };
-        let target = if self.is_done(a) { None } else { Some(if a.upload { Status::Uploaded } else { Status::Done }) };
+        let target = if self.is_done(a) { None } else { Some(if a.upload && !self.is_moodle(id) { Status::Uploaded } else { Status::Done }) };
         self.set_status(target, id, true);
     }
 
@@ -3122,10 +3265,8 @@ impl Library {
     pub fn complete_all(&mut self, ids: &[String]) {
         let before = self.state_snapshot();
         for id in ids {
-            if self.is_moodle(id) {
-                continue;
-            }
-            let Some(status) = self.assignment(id).map(|a| if a.upload { Status::Uploaded } else { Status::Done }) else { continue };
+            let moodle = self.is_moodle(id);
+            let Some(status) = self.assignment(id).map(|a| if a.upload && !moodle { Status::Uploaded } else { Status::Done }) else { continue };
             self.state.overrides.insert(id.clone(), Override { status, date: Utc::now() });
         }
         self.save_state();
@@ -4049,13 +4190,24 @@ impl Library {
     /// Moves one generated occurrence; `None` restores the rule's date.
     pub fn move_occurrence(&mut self, id: &str, date: Option<DateTime<Utc>>) {
         let before = self.state_snapshot();
+        let moodle = self.moodle_due(id);
         match date {
             Some(d) => self.state.moved.insert(id.into(), d),
             None => self.state.moved.remove(id),
         };
+        match (date, moodle) {
+            (Some(_), Some(m)) => self.state.moodle_seen.insert(id.into(), m),
+            _ => self.state.moodle_seen.remove(id),
+        };
         self.save_state();
         self.refresh();
-        let message = date.map_or_else(|| tr("Ursprünglicher Termin"), |d| trf("Verschoben auf %@", &[&day::due(d.with_timezone(&Local), self.now)]));
+        let when = |d: DateTime<Utc>| day::due(d.with_timezone(&Local), self.now);
+        let message = match (date, moodle) {
+            (Some(d), Some(_)) => trf("Eigene Frist: %@", &[&when(d)]),
+            (Some(d), None) => trf("Verschoben auf %@", &[&when(d)]),
+            (None, Some(_)) => tr("Moodle-Frist"),
+            (None, None) => tr("Ursprünglicher Termin"),
+        };
         self.commit(message, "calendar", vec![before]);
     }
 

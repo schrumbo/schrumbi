@@ -195,7 +195,7 @@ fn progress_card(lib: &Library, strip: &[(Slot, Option<f32>)], current: NaiveDat
                         t.ink.opacity(0.05)
                     } else if is_current {
                         t.accent
-                    } else if let (true, Some(p)) = (is_past, p) {
+                    } else if let (true, Some(p), false) = (is_past, p, lib.calm) {
                         if *p >= 1. { t.green.opacity(0.7) } else { t.red.opacity(0.7) }
                     } else {
                         t.ink.opacity(0.12)
@@ -262,7 +262,7 @@ fn module_list(lib: &Library, bars: bool, t: &Theme) -> Div {
                         .child(div().font_weight(FontWeight::MEDIUM).child(m.display_name()))
                         .child(caption(next.map_or_else(|| tr("Nichts offen"), |a| trf("Nächste: %@, %@", &[&a.title, &day::due(a.due, lib.now)])), t).truncate()),
                 )
-                .when(overdue > 0, |d| d.child(div().flex().items_center().gap(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::MEDIUM).text_color(t.red).child(icon("circle-alert", iconsize::XS, t.red)).child(trf("%lld offen", &[&overdue]))))
+                .when(overdue > 0, |d| d.child(div().flex().items_center().gap(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::MEDIUM).text_color(super::widgets::alarm(lib, t)).child(icon("circle-alert", iconsize::XS, super::widgets::alarm(lib, t))).child(trf("%lld offen", &[&overdue]))))
                 .when(total > 0, |d| {
                     d.when(bars, |d| d.child(div().w(px(120.)).child(progress_bar(done as f32 / total as f32, color, t)))).child(div().font_features(tabular()).w(px(44.)).text_right().text_size(px(font::CALLOUT)).text_color(t.secondary).child(format!("{done}/{total}")))
                 })
@@ -324,7 +324,7 @@ fn week_row(lib: &Library, st: &GridState, slot: &Slot, current: NaiveDate, forc
             })))
         })
         .when(attention > 0, |d| {
-            d.child(div().id(SharedString::from(format!("att-{}", slot.monday))).flex().items_center().gap(px(space::XS)).text_size(px(font::CALLOUT)).text_color(t.red).child(icon("circle-alert", iconsize::XS, t.red)).child(attention.to_string()).tooltip(tip(trf("%lld brauchen Aufmerksamkeit", &[&attention]))))
+            d.child(div().id(SharedString::from(format!("att-{}", slot.monday))).flex().items_center().gap(px(space::XS)).text_size(px(font::CALLOUT)).text_color(super::widgets::alarm(lib, t)).child(icon("circle-alert", iconsize::XS, super::widgets::alarm(lib, t))).child(attention.to_string()).tooltip(tip(trf("%lld brauchen Aufmerksamkeit", &[&attention]))))
         })
         .child(if mandatory.is_empty() {
             div().text_size(px(font::CALLOUT)).text_color(t.tertiary).child(if entries.is_empty() { tr("frei") } else { tr("nur optional") })
@@ -413,6 +413,6 @@ fn deadline_chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
                 .child(div().text_size(px(font::CAPTION)).truncate().text_color(if attention { if e.status == Status::Ready { t.blue } else { t.red } } else { t.secondary }).child(subtitle)),
         )
         .when(tracks, |c| file_target(c, a, t))
-        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx));
+        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx));
     motion::flip(format!("chip-{}", a.id), chip).into_any_element()
 }

@@ -6,7 +6,7 @@ use chrono::{Local, TimeZone};
 use super::assign::{Phase, Snapshot, Task};
 use super::{Site, module_for};
 use crate::core::day;
-use crate::core::model::{Assignment, Evaluation, Kind, ManualAssignment, Status, StudyConfig};
+use crate::core::model::{Assignment, CoursePlan, Evaluation, Kind, ManualAssignment, Status, StudyConfig, StudyState};
 use crate::core::schedule::lecture_weeks;
 
 const PREFIX: &str = "moodle.";
@@ -31,22 +31,38 @@ fn calendar_entry<'a>(task: &Task, snapshot: &Snapshot, site: &Site, manual: &'a
         .or_else(|| imported().find(|m| module.is_some_and(|id| m.module == id) && (m.due.timestamp() - due).abs() <= 60))
 }
 
+/// Where a course's choice is kept in the study state.
+pub fn course_key(site: &Site, course: i64) -> String {
+    format!("{}/{course}", site.host())
+}
+
 /// Moodle assignments as deadlines of the planner, merged into `planned`: an imported calendar entry for the same
-/// assignment is replaced and lends it its id, so links, notes and states made on it stay. Returns planner id to task id.
-pub fn merge(planned: &mut Vec<Assignment>, snapshot: &Snapshot, config: &StudyConfig, manual: &[ManualAssignment], root: &Path, semester: Option<&str>) -> HashMap<String, i64> {
+/// assignment is replaced and lends it its id, so links, notes and states made on it stay. The user's own date wins
+/// over Moodle's; a course kept off the planner adds nothing, and a hint leaves once its date passed untouched.
+/// Returns planner id to task id.
+pub fn merge(planned: &mut Vec<Assignment>, snapshot: &Snapshot, config: &StudyConfig, state: &StudyState, root: &Path, semester: Option<&str>, now: i64) -> HashMap<String, i64> {
     let mut owned = HashMap::new();
+    let mut claimed = HashMap::new();
     let Ok(site) = Site::parse(&snapshot.site) else { return owned };
     for task in &snapshot.tasks {
         let status = snapshot.status.get(&task.id);
-        let due = task.due_for(status);
+        let mapped = module_for(config, &site, task.course, semester).map(|m| m.id.clone());
+        let entry = calendar_entry(task, snapshot, &site, &state.manual, mapped.as_deref(), task.due, &claimed);
+        let Some(module) = mapped.as_deref().or_else(|| entry.map(|m| m.module.as_str())).and_then(|id| config.module(id)) else { continue };
+        let id = entry.map_or_else(|| id_of(task.cmid), |m| format!("manual.{}", m.id));
+        let own = state.moved.get(&id).map(chrono::DateTime::timestamp);
+        let due = own.unwrap_or_else(|| task.due_for(status));
         if due <= 0 {
             continue;
         }
-        let mapped = module_for(config, &site, task.course, semester).map(|m| m.id.clone());
-        let entry = calendar_entry(task, snapshot, &site, manual, mapped.as_deref(), task.due, &owned);
-        let Some(module) = mapped.as_deref().or_else(|| entry.map(|m| m.module.as_str())).and_then(|id| config.module(id)) else { continue };
-        let id = entry.map_or_else(|| id_of(task.cmid), |m| format!("manual.{}", m.id));
+        let plan = state.moodle_courses.get(&course_key(&site, task.course)).copied();
+        let hint = own.is_none() && plan == Some(CoursePlan::Hint);
+        let touched = state.overrides.contains_key(&id) || state.linked_files.get(&id).is_some_and(|l| !l.is_empty());
         planned.retain(|a| a.id != id);
+        claimed.insert(id.clone(), task.id);
+        if (own.is_none() && plan == Some(CoursePlan::Off)) || (hint && due < now && !touched) {
+            continue;
+        }
         let Some(due) = Local.timestamp_opt(due, 0).single() else { continue };
         let week = config.semester(&module.semester).and_then(|s| lecture_weeks(s).into_iter().rev().find(|w| w.monday <= day::local_date(due)));
         planned.push(Assignment {
@@ -60,7 +76,7 @@ pub fn merge(planned: &mut Vec<Assignment>, snapshot: &Snapshot, config: &StudyC
             due,
             week: week.map(|w| w.index),
             iso_week: Some(day::iso_week(day::local_date(due))),
-            optional: false,
+            optional: hint,
             upload: !task.offline && (task.takes_files() || task.online_text),
             folder: root.join(config.submissions_of(module)),
             per_week_folder: false,
@@ -68,13 +84,22 @@ pub fn merge(planned: &mut Vec<Assignment>, snapshot: &Snapshot, config: &StudyC
             window_start: None,
             recursive: true,
             keywords: Vec::new(),
-            is_moved: false,
+            is_moved: own.is_some(),
             legacy: None,
         });
         owned.insert(id, task.id);
     }
     planned.sort_by_key(|a| a.due);
     owned
+}
+
+/// The planner id a Moodle assignment has or would get once it has a date: its calendar entry's, else its own.
+pub fn planner_id(task: &Task, snapshot: &Snapshot, config: &StudyConfig, manual: &[ManualAssignment], semester: Option<&str>) -> Option<String> {
+    let site = Site::parse(&snapshot.site).ok()?;
+    let mapped = module_for(config, &site, task.course, semester).map(|m| m.id.clone());
+    let entry = calendar_entry(task, snapshot, &site, manual, mapped.as_deref(), task.due, &HashMap::new());
+    mapped.as_deref().or_else(|| entry.map(|m| m.module.as_str())).and_then(|id| config.module(id))?;
+    Some(entry.map_or_else(|| id_of(task.cmid), |m| format!("manual.{}", m.id)))
 }
 
 /// What Moodle knows wins over what the folder suggests: handed in, graded, or a draft in Moodle.
@@ -133,7 +158,7 @@ mod tests {
     fn mapped_courses_become_deadlines_and_others_stay_on_the_moodle_page() {
         let s = snapshot(vec![task(1, 5, DUE), task(2, 9, DUE), task(3, 5, 0)]);
         let mut planned = Vec::new();
-        let owned = merge(&mut planned, &s, &config(), &[], Path::new("/r"), Some("s"));
+        let owned = merge(&mut planned, &s, &config(), &StudyState::default(), Path::new("/r"), Some("s"), 0);
         assert_eq!(planned.len(), 1);
         assert_eq!(planned[0].id, "moodle.101");
         assert_eq!(planned[0].module_id, "ana");
@@ -147,7 +172,7 @@ mod tests {
         s.events.insert(77, 2);
         let manual = vec![imported("a", "lin", DUE + 7200, "77@moodle.beispiel.de"), imported("b", "ana", DUE + 30, "99@moodle.beispiel.de"), imported("c", "ana", DUE + 86400, "98@moodle.beispiel.de")];
         let mut planned: Vec<Assignment> = manual.iter().map(|m| Assignment { id: format!("manual.{}", m.id), module_id: m.module.clone(), ..sample() }).collect();
-        let owned = merge(&mut planned, &s, &config(), &manual, Path::new("/r"), Some("s"));
+        let owned = merge(&mut planned, &s, &config(), &StudyState { manual, ..Default::default() }, Path::new("/r"), Some("s"), 0);
         let ids: Vec<&str> = planned.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(planned.len(), 3, "{ids:?}");
         assert_eq!(owned["manual.a"], 2, "the event names it even for a course without module");
@@ -162,7 +187,7 @@ mod tests {
         let s = snapshot(vec![task(1, 5, DUE), task(2, 5, DUE)]);
         let manual = vec![imported("a", "ana", DUE, "1@woanders.de"), imported("b", "ana", DUE, "2@woanders.de")];
         let mut planned: Vec<Assignment> = manual.iter().map(|m| Assignment { id: format!("manual.{}", m.id), module_id: m.module.clone(), ..sample() }).collect();
-        let owned = merge(&mut planned, &s, &config(), &manual, Path::new("/r"), Some("s"));
+        let owned = merge(&mut planned, &s, &config(), &StudyState { manual, ..Default::default() }, Path::new("/r"), Some("s"), 0);
         assert_eq!(planned.len(), 2);
         assert_eq!(owned.len(), 2);
         assert!(owned.contains_key("manual.a") && owned.contains_key("manual.b"));
@@ -173,7 +198,7 @@ mod tests {
         let mut s = snapshot(vec![task(1, 5, DUE)]);
         s.status.insert(1, Sub { extension: DUE + 86400, ..Default::default() });
         let mut planned = Vec::new();
-        merge(&mut planned, &s, &config(), &[], Path::new("/r"), Some("s"));
+        merge(&mut planned, &s, &config(), &StudyState::default(), Path::new("/r"), Some("s"), 0);
         assert_eq!(planned[0].due.timestamp(), DUE + 86400);
     }
 
@@ -204,6 +229,43 @@ mod tests {
         let mut e = Evaluation { status: Status::Overdue, ..Evaluation::empty() };
         overlay(&mut e, &t, &s, DUE + 10);
         assert_eq!(e.status, Status::Skipped);
+    }
+
+    #[test]
+    fn the_users_own_date_wins_and_gives_a_task_without_one_a_place() {
+        let s = snapshot(vec![task(1, 5, DUE), task(3, 5, 0)]);
+        let mut state = StudyState::default();
+        state.moved.insert("moodle.101".into(), chrono::Utc.timestamp_opt(DUE + 3 * 86400, 0).unwrap());
+        state.moved.insert("moodle.103".into(), chrono::Utc.timestamp_opt(DUE + 86400, 0).unwrap());
+        let mut planned = Vec::new();
+        let owned = merge(&mut planned, &s, &config(), &state, Path::new("/r"), Some("s"), 0);
+        assert_eq!(owned.len(), 2);
+        let a = planned.iter().find(|a| a.id == "moodle.101").unwrap();
+        assert_eq!((a.due.timestamp(), a.is_moved), (DUE + 3 * 86400, true));
+        assert_eq!(planned.iter().find(|a| a.id == "moodle.103").unwrap().due.timestamp(), DUE + 86400);
+    }
+
+    #[test]
+    fn a_course_can_be_a_hint_or_stay_off_the_planner() {
+        let s = snapshot(vec![task(1, 5, DUE), task(2, 5, DUE - 86400)]);
+        let site = Site::parse(&s.site).unwrap();
+        let mut state = StudyState::default();
+        state.moodle_courses.insert(course_key(&site, 5), CoursePlan::Hint);
+        let mut planned = Vec::new();
+        merge(&mut planned, &s, &config(), &state, Path::new("/r"), Some("s"), DUE - 3600);
+        assert_eq!(planned.len(), 1, "a passed hint leaves");
+        assert!(planned[0].optional);
+        state.overrides.insert("moodle.102".into(), crate::core::model::Override { status: Status::InProgress, date: chrono::Utc::now() });
+        let mut planned = Vec::new();
+        merge(&mut planned, &s, &config(), &state, Path::new("/r"), Some("s"), DUE - 3600);
+        assert_eq!(planned.len(), 2, "one the user took up stays");
+        state.moodle_courses.insert(course_key(&site, 5), CoursePlan::Off);
+        state.moved.insert("moodle.101".into(), chrono::Utc.timestamp_opt(DUE, 0).unwrap());
+        let mut planned = vec![Assignment { id: "moodle.102".into(), ..sample() }];
+        let owned = merge(&mut planned, &s, &config(), &state, Path::new("/r"), Some("s"), 0);
+        assert_eq!(planned.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["moodle.101"], "only the one with an own date");
+        assert!(!planned[0].optional);
+        assert_eq!(owned.len(), 1);
     }
 
     fn sample() -> Assignment {

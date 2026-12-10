@@ -51,34 +51,40 @@ impl Reschedule {
 impl Render for Reschedule {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let Some(a) = state::read(cx, |l| l.assignment(&self.id).cloned()) else { return div().into_any_element() };
+        let (a, task, moodle_due, now) = state::read(cx, |l| (l.assignment(&self.id).cloned(), l.moodle_task_of(&self.id).cloned(), l.moodle_due(&self.id), l.now));
+        let Some(title) = a.as_ref().map(|a| a.title.clone()).or_else(|| task.as_ref().map(|t| t.name.clone())) else { return div().into_any_element() };
+        let moodle = moodle_due.is_some();
+        let moved = a.as_ref().is_some_and(|a| a.is_moved);
         let me = cx.entity();
         let chosen = picked(&self.date, cx);
-        let changed = chosen.is_some_and(|d| d != a.due.with_timezone(&chrono::Utc));
+        let changed = chosen.is_some_and(|d| a.as_ref().is_none_or(|a| d != a.due.with_timezone(&chrono::Utc)));
+        let late = task.as_ref().map(|t| t.cutoff).filter(|c| *c > 0 && chosen.is_some_and(|d| d.timestamp() > *c)).and_then(super::moodle_submit::ts);
         let (reset, cancel, apply, id1, id2) = (me.clone(), me.clone(), me.clone(), self.id.clone(), self.id.clone());
+        let original = moodle_due.map(|m| super::moodle_submit::ts(m).map_or_else(|| tr("Moodle: ohne Frist"), |d| trf("Moodle: %@", &[&day::due(d, now)])));
         div()
             .w(px(400.))
             .flex()
             .flex_col()
             .gap(px(space::L))
             .p(px(space::XL))
-            .child(div().text_size(px(font::TITLE3)).font_weight(FontWeight::SEMIBOLD).child(tr("Termin verschieben")))
-            .child(div().text_color(t.secondary).child(a.title.clone()))
-            .child(div().flex().items_center().gap(px(space::S)).child(div().text_color(t.secondary).child(tr("Neuer Termin"))).child(div().flex_1().child(DatePicker::new(&self.date))))
+            .child(div().text_size(px(font::TITLE3)).font_weight(FontWeight::SEMIBOLD).child(if moodle { tr("Eigene Frist") } else { tr("Termin verschieben") }))
+            .child(div().flex().flex_col().gap(px(space::XXS)).child(div().text_color(t.secondary).child(title)).children(original.map(|o| div().text_size(px(font::CAPTION)).text_color(t.tertiary).child(o))))
+            .child(div().flex().items_center().gap(px(space::S)).child(div().text_color(t.secondary).child(if moodle { tr("Neue Frist") } else { tr("Neuer Termin") })).child(div().flex_1().child(DatePicker::new(&self.date))))
+            .children(late.map(|c| div().text_size(px(font::CAPTION)).text_color(t.orange_text).child(trf("Moodle schließt am %@.", &[&day::due(c, now)]))))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(space::S))
-                    .when(a.is_moved, |d| {
-                        d.child(Button::new("rs-reset").ghost().label(tr("Ursprünglicher Termin")).on_click(move |_, _, cx| {
+                    .when(moved, |d| {
+                        d.child(Button::new("rs-reset").ghost().label(if moodle { tr("Moodle-Frist nehmen") } else { tr("Ursprünglicher Termin") }).on_click(move |_, _, cx| {
                             act(cx, |l| l.move_occurrence(&id1, None));
                             reset.update(cx, |_, cx| cx.emit(Dismissed));
                         }))
                     })
                     .child(div().flex_1())
                     .child(Button::new("rs-cancel").label(tr("Abbrechen")).on_click(move |_, _, cx| cancel.update(cx, |_, cx| cx.emit(Dismissed))))
-                    .child(Button::new("rs-apply").primary().label(tr("Verschieben")).disabled(!changed).on_click(move |_, _, cx| {
+                    .child(Button::new("rs-apply").primary().label(if moodle { tr("Festlegen") } else { tr("Verschieben") }).disabled(!changed).on_click(move |_, _, cx| {
                         if let Some(d) = chosen {
                             act(cx, |l| l.move_occurrence(&id2, Some(d)));
                         }

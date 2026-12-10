@@ -73,7 +73,11 @@ struct Item {
     late: bool,
     due: i64,
     group: Group,
+    skipped: bool,
+    own: bool,
 }
+
+type Marks = HashMap<i64, (bool, Option<i64>)>;
 
 /// What the list shows at one place: a group heading or an assignment with where it belongs.
 #[derive(Clone)]
@@ -88,6 +92,7 @@ type Rows = (Arc<Snapshot>, (bool, i64, u64, usize), std::rc::Rc<Vec<Entry>>);
 enum Group {
     Week,
     Later,
+    NoDue,
     Done,
 }
 
@@ -113,6 +118,7 @@ pub struct SubmitView {
     problem: Option<(i64, Problem)>,
     loaded: HashMap<String, PathBuf>,
     suggestions: Option<(i64, u64, Arc<Vec<PathBuf>>)>,
+    question: Option<i64>,
     courses: Arc<HashMap<i64, String>>,
     wants_focus: bool,
     _subs: Vec<Subscription>,
@@ -145,7 +151,8 @@ fn shown(cx: &App) -> bool {
     super::moodle_page::part_is(super::moodle_page::Part::Tasks, cx)
 }
 
-fn ts(at: i64) -> Option<chrono::DateTime<Local>> {
+/// A time from Moodle in local time; `None` for 0, which Moodle uses for no date.
+pub fn ts(at: i64) -> Option<chrono::DateTime<Local>> {
     (at > 0).then(|| Local.timestamp_opt(at, 0).single()).flatten()
 }
 
@@ -267,7 +274,7 @@ fn client() -> Result<Client, Error> {
 
 const STALE_AFTER: i64 = 14 * 86400;
 
-fn items(snapshot: &Snapshot, now: i64) -> Vec<Item> {
+fn items(snapshot: &Snapshot, now: i64, marks: &Marks) -> Vec<Item> {
     let week = now + 7 * 86400;
     let mut out: Vec<Item> = snapshot
         .tasks
@@ -275,18 +282,21 @@ fn items(snapshot: &Snapshot, now: i64) -> Vec<Item> {
         .map(|t| {
             let status = snapshot.status.get(&t.id);
             let phase = t.phase(status, now);
-            let late = t.late(status, now);
-            let due = t.due_for(status);
+            let (skipped, own) = marks.get(&t.id).copied().unwrap_or_default();
+            let late = t.late(status, now) && !skipped;
+            let due = own.unwrap_or_else(|| t.due_for(status));
             let long_ago = due > 0 && due < now - STALE_AFTER;
-            let finished = matches!(phase, Phase::Submitted | Phase::Graded | Phase::Closed) || (phase == Phase::Offline && due > 0 && due < now) || (late && long_ago);
+            let finished = skipped || matches!(phase, Phase::Submitted | Phase::Graded | Phase::Closed) || (phase == Phase::Offline && due > 0 && due < now) || (late && long_ago);
             let group = if finished {
                 Group::Done
             } else if late || (due > 0 && due <= week) {
                 Group::Week
+            } else if due == 0 {
+                Group::NoDue
             } else {
                 Group::Later
             };
-            Item { id: t.id, phase, late, due, group }
+            Item { id: t.id, phase, late, due, group, skipped, own: own.is_some() }
         })
         .collect();
     out.sort_by(|a, b| {
@@ -335,6 +345,7 @@ impl SubmitView {
             problem: None,
             loaded: HashMap::new(),
             suggestions: None,
+            question: None,
             courses,
             wants_focus: true,
             _subs: subs,
@@ -373,7 +384,8 @@ impl SubmitView {
         }
         if self.selected.is_none() {
             let now = chrono::Utc::now().timestamp();
-            self.selected = items(&snapshot, now).first().filter(|i| i.group != Group::Done).map(|i| i.id);
+            let marks = state::read(cx, crate::core::library::Library::moodle_marks);
+            self.selected = items(&snapshot, now, &marks).first().filter(|i| i.group != Group::Done).map(|i| i.id);
         }
         self.load_text(cx);
         cx.notify();
@@ -884,7 +896,8 @@ impl SubmitView {
     pub fn step(&mut self, down: bool, cx: &mut Context<Self>) {
         let snapshot = self.snapshot(cx);
         let now = chrono::Utc::now().timestamp();
-        let shown: Vec<i64> = items(&snapshot, now).into_iter().filter(|i| i.group != Group::Done || self.done_open).map(|i| i.id).collect();
+        let marks = state::read(cx, crate::core::library::Library::moodle_marks);
+        let shown: Vec<i64> = items(&snapshot, now, &marks).into_iter().filter(|i| i.group != Group::Done || self.done_open).map(|i| i.id).collect();
         if shown.is_empty() {
             return;
         }
@@ -928,8 +941,9 @@ impl SubmitView {
         {
             return rows.clone();
         }
-        let all = items(snapshot, now);
         let lib = state::lib(cx).read(cx);
+        let all = items(snapshot, now, &lib.moodle_marks());
+        self.question = lib.course_question();
         let done = all.iter().filter(|i| i.group == Group::Done).count();
         let mut out = Vec::with_capacity(all.len() + 3);
         let mut last: Option<Group> = None;
@@ -960,7 +974,46 @@ impl SubmitView {
             let again = Button::new("abgaben-check").small().label(tr("Jetzt prüfen")).on_click(|_, _, cx| moodle_tasks::check(true, cx));
             return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t).child(div().pt(px(space::S)).child(again))).into_any_element();
         }
-        div().id("abgaben-list").size_full().child(list(self.rows_state.clone(), cx.processor(|v, ix, _, cx| v.entry(ix, cx))).size_full()).into_any_element()
+        let rows = list(self.rows_state.clone(), cx.processor(|v, ix, _, cx| v.entry(ix, cx))).size_full();
+        div().id("abgaben-list").size_full().flex().flex_col().children(self.question.map(|c| self.question_box(c, t, cx))).child(div().flex_1().min_h_0().child(rows)).into_any_element()
+    }
+
+    fn course_name(&self, course: i64, cx: &App) -> String {
+        let task = self.snapshot(cx).tasks.iter().find(|t| t.course == course).map(|t| t.id);
+        let module = state::read(cx, |l| task.and_then(|t| l.deadline_for_task(t)).and_then(|id| l.assignment(id)).and_then(|a| l.module(a)).map(|m| m.name.clone()));
+        module.filter(|n| !n.trim().is_empty()).or_else(|| self.courses.get(&course).cloned()).unwrap_or_default()
+    }
+
+    fn question_box(&self, course: i64, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use crate::core::model::CoursePlan;
+        let name = self.course_name(course, cx);
+        let (hint, off) = (name.clone(), name.clone());
+        div()
+            .id("abgaben-question")
+            .m(px(space::S))
+            .p(px(space::M))
+            .rounded(px(radius::CONTROL))
+            .bg(t.ink.opacity(tint::QUIET_BOX))
+            .flex()
+            .flex_col()
+            .gap(px(space::S))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(space::S))
+                    .child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).child(trf("In „%@“ oft nichts abzugeben?", &[&name])))
+                    .child(Button::new("abgaben-question-close").ghost().xsmall().icon(menu_icon("x")).tooltip(tr("Nicht mehr fragen")).on_click(move |_, _, cx| act(cx, |l| l.dismiss_course_question(course)))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(space::S))
+                    .child(Button::new("abgaben-question-hint").small().label(tr("Nur als Hinweis")).tooltip(tr("Fristen bleiben sichtbar, zählen aber nirgends")).on_click(move |_, _, cx| act(cx, |l| l.set_course_plan(course, &hint, Some(CoursePlan::Hint)))))
+                    .child(Button::new("abgaben-question-off").small().label(tr("Nicht einplanen")).tooltip(tr("Fristen stehen nur hier unter Abgaben")).on_click(move |_, _, cx| act(cx, |l| l.set_course_plan(course, &off, Some(CoursePlan::Off))))),
+            )
+            .into_any_element()
     }
 
     fn entry(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -973,6 +1026,7 @@ impl SubmitView {
                 let label = match group {
                     Group::Week => tr("Diese Woche"),
                     Group::Later => tr("Später"),
+                    Group::NoDue => tr("Ohne Frist"),
                     Group::Done => trf("Vorbei (%@)", &[&done.to_string()]),
                 };
                 let header = div().px(px(space::L)).pt(px(space::L)).pb(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(t.secondary).child(label);
@@ -1011,9 +1065,9 @@ impl SubmitView {
         let selected = self.selected == Some(id);
         let status = snapshot.status.get(&id);
         let tint_color = color.unwrap_or(t.secondary);
-        let glyph = status_glyph(status_of(item.phase), Kind::Submission, false, tint_color, iconsize::M, t);
+        let glyph = status_glyph(if item.skipped { Status::Skipped } else { status_of(item.phase) }, Kind::Submission, false, tint_color, iconsize::M, t);
         let due = ts(item.due).map_or_else(|| tr("Ohne Frist"), |d| day::due(d, Local::now()));
-        let word = phase_word(item.phase, item.late);
+        let word = if item.skipped { Some(tr("Entfällt")) } else if item.own { Some(tr("eigene Frist")) } else { phase_word(item.phase, item.late) };
         let sending = self.sending.as_ref().is_some_and(|s| s.task == id);
         let unread = snapshot.news.iter().any(|n| !n.read && n.task == id);
         let meta = div()
@@ -1079,6 +1133,10 @@ impl SubmitView {
         let deadline = lib.deadline_for_task(id).and_then(|a| lib.assignment(a)).cloned();
         let module = deadline.as_ref().and_then(|a| lib.module(a)).cloned();
         let due = task.due_for(status.as_ref());
+        let planner_id = lib.moodle_deadline_id(id);
+        let (skipped, own) = lib.moodle_marks().get(&id).copied().unwrap_or_default();
+        let changed = planner_id.as_deref().and_then(|p| lib.moodle_due_changed(p));
+        let course_name = module.as_ref().map(|m| m.name.clone()).filter(|n| !n.trim().is_empty()).or_else(|| self.courses.get(&task.course).cloned()).unwrap_or_default();
         let offline = moodle_tasks::read(cx, |t| t.problem.as_ref().is_some_and(|e| matches!(e, Error::Offline | Error::Access(_))));
         let me = cx.entity();
         let site = Site::parse(&snapshot.site).ok();
@@ -1092,8 +1150,18 @@ impl SubmitView {
         let browser_for_menu = browser.clone();
         let can_remove = status.as_ref().is_some_and(|s| s.can_edit && (s.stage == Stage::Submitted || !s.files.is_empty() || !s.text.trim().is_empty())) && !snapshot.lacks("mod_assign_remove_submission");
         let submitted = status.as_ref().is_some_and(|s| s.stage == Stage::Submitted);
-        let more = Button::new("abgabe-more").ghost().small().icon(menu_icon("ellipsis")).tooltip(tr("Mehr")).dropdown_menu(move |menu: PopupMenu, _, _| {
+        let menu_id = planner_id.clone();
+        let more = Button::new("abgabe-more").ghost().small().icon(menu_icon("ellipsis")).tooltip(tr("Mehr")).dropdown_menu(move |menu: PopupMenu, window, cx| {
             let url = browser_for_menu.clone();
+            let mut menu = menu;
+            if let Some(pid) = menu_id.clone() {
+                let (skip, date) = (pid.clone(), pid);
+                menu = menu
+                    .item(PopupMenuItem::new(if skipped { tr("Wieder offen") } else { tr("Entfällt") }).icon(menu_icon(if skipped { "undo-2" } else { "circle-minus" })).on_click(move |_, _, cx| act(cx, |l| l.set_status((!skipped).then_some(Status::Skipped), &skip, true))))
+                    .item(PopupMenuItem::new(tr("Eigene Frist…")).icon(menu_icon("calendar-clock")).on_click(move |_, _, cx| act(cx, |l| l.reschedule_id = Some(date.clone()))));
+                let name = course_name.clone();
+                menu = menu.submenu_with_icon(Some(menu_icon("calendar-check")), tr("Fristen dieses Kurses"), window, cx, move |m, _, cx| super::widgets::course_plan_items(m, task.course, name.clone(), cx)).separator();
+            }
             let mut menu = menu.item(PopupMenuItem::new(tr("In Moodle öffnen")).icon(menu_icon("globe")).on_click(move |_, _, _| {
                 if let Some(u) = &url {
                     crate::core::library::open_path(u);
@@ -1112,8 +1180,14 @@ impl SubmitView {
         } else if let Some(c) = self.courses.get(&task.course) {
             line = line.child(div().child(c.clone())).child("·");
         }
-        line = line.child(div().text_color(if late { t.orange_text } else { t.secondary }).child(if due > 0 { trf("bis %@", &[&when(due)]) } else { tr("Ohne Frist") }));
-        if let Some(word) = phase_word(phase, late) {
+        match own {
+            Some(mine) => {
+                let moodle = if due > 0 { trf("Moodle: %@", &[&when(due)]) } else { tr("Moodle: ohne Frist") };
+                line = line.child(div().child(trf("bis %@", &[&when(mine)]))).child("·").child(div().child(tr("eigene Frist"))).child("·").child(div().text_color(t.tertiary).child(moodle));
+            }
+            None => line = line.child(div().text_color(if late && !skipped { t.orange_text } else { t.secondary }).child(if due > 0 { trf("bis %@", &[&when(due)]) } else { tr("Ohne Frist") })),
+        }
+        if let Some(word) = phase_word(phase, late).filter(|_| !skipped) {
             line = line.child("·").child(div().child(word));
         }
         if let Some(s) = status.as_ref().filter(|s| s.extension > 0) {
@@ -1151,6 +1225,22 @@ impl SubmitView {
         }
 
         let mut body = div().flex().flex_col().gap(px(space::L));
+        if let (true, Some(pid)) = (skipped && matches!(phase, Phase::NotYet | Phase::Open | Phase::Draft | Phase::Offline), planner_id.clone()) {
+            let again = link_button("abgabe-reopen", tr("Wieder offen"), t).on_click(move |_, _, cx| act(cx, |l| l.set_status(None, &pid, true))).into_any_element();
+            body = body.child(quiet(t, "circle-minus", tr("Entfällt · nichts abzugeben"), Some(again)));
+        }
+        if let (Some(at), Some(pid)) = (changed, planner_id) {
+            let (take, keep) = (pid.clone(), pid);
+            let words = if at > 0 { trf("Moodle hat die Frist geändert: %@", &[&when(at)]) } else { tr("Moodle nennt keine Frist mehr.") };
+            let actions = div()
+                .flex()
+                .items_center()
+                .gap(px(space::S))
+                .child(link_button("abgabe-due-take", tr("Übernehmen"), t).on_click(move |_, _, cx| act(cx, |l| l.move_occurrence(&take, None))))
+                .child(Button::new("abgabe-due-keep").ghost().xsmall().icon(menu_icon("x")).tooltip(tr("Eigene Frist behalten")).on_click(move |_, _, cx| act(cx, |l| l.keep_own_due(&keep))))
+                .into_any_element();
+            body = body.child(quiet(t, "calendar-clock", words, Some(actions)));
+        }
         if offline {
             body = body.child(quiet(t, "cloud-off", tr("Moodle ist gerade nicht erreichbar. Du siehst den Stand vom letzten Mal."), None));
         }

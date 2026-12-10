@@ -60,7 +60,7 @@ Dann hat die Seite drei Teile: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) 
 
 - Die Fristen stehen auch in der Übersicht und im Semester, mit einer kleinen Wolke. Schrumbi schreibt dafür nichts in deinen Studienordner.
 - Hast du den Moodle-Kalender abonniert, ersetzt die Aufgabe den Kalendereintrag; Notizen und Status bleiben.
-- {ui:Abgeben} bei einer Frist führt hierher. Verschieben oder löschen lässt sich eine Moodle-Frist nur in Moodle.
+- {ui:Abgeben} bei einer Frist führt hierher.
 
 | Zustand | Heißt |
 |---|---|
@@ -69,6 +69,21 @@ Dann hat die Seite drei Teile: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) 
 | {ui:Bewertet} | Note und Feedback sind da |
 | {ui:Noch möglich} | Frist vorbei, Moodle nimmt aber noch an |
 | {ui:Geschlossen} | nichts geht mehr |
+
+### Fristen mit Vorsicht
+
+Moodle-Fristen sind oft nur Platzhalter. Deshalb warnt Schrumbi erst rot, wenn du die Aufgabe angefasst hast: Status gesetzt, Datei zugeordnet, eigene Frist oder etwas in Moodle hochgeladen.
+
+| Aktion | Wirkung |
+|---|---|
+| {ui:Entfällt} im Rechtsklick oder im Menü {ui:Mehr} | nichts abzugeben, keine Warnung; {ui:Wieder offen} holt sie zurück |
+| {ui:Eigene Frist…} oder Eintrag auf einen Tag ziehen | dein Datum gilt, das von Moodle steht daneben |
+| {ui:Fristen dieses Kurses} → {ui:Nur als Hinweis} | Fristen des Kurses sind optional und verschwinden, wenn sie vorbei sind |
+| {ui:Fristen dieses Kurses} → {ui:Nicht einplanen} | Fristen stehen nur hier unter {ui:Abgaben} |
+
+- Ändert Moodle eine Frist, für die du ein eigenes Datum hast, bleibt deins. Schrumbi zeigt die Änderung mit {ui:Übernehmen} und ×.
+- Aufgaben ohne Frist stehen unter {ui:Ohne Frist}. Mit einer eigenen Frist kommen sie in die Planung.
+- Ist in einem Kurs oft nichts abzugeben, fragt Schrumbi einmal oben in der Liste. × fragt nie wieder.
 
 ### Abgeben
 

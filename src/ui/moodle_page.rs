@@ -1726,6 +1726,7 @@ impl MoodlePage {
             None => None,
         };
         let count = (waiting > 0).then(|| div().flex_none().text_size(px(font::CAPTION)).text_color(t.secondary).font_features(tabular()).child(trf("%@ neu", &[&waiting.to_string()])));
+        let plan_name = module.as_ref().map_or_else(|| title.to_string(), |(name, _)| name.to_string());
         div()
             .id(("moodle-course", i))
             .group(group)
@@ -1751,7 +1752,7 @@ impl MoodlePage {
                     p.set_folded(course, !open, cx);
                 });
             })
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, window, cx| {
                 let (a, b) = (m3.clone(), m3.clone());
                 let mut menu = menu.item(PopupMenuItem::new(tr("Alle laden")).icon(menu_icon("cloud-download")).disabled(waiting == 0).on_click(move |_, _, cx| {
                     a.update(cx, |p, cx| {
@@ -1761,6 +1762,10 @@ impl MoodlePage {
                 }));
                 if !modules.is_empty() {
                     menu = Self::map_menu(menu.separator(), &modules, &m3, course, mapped);
+                }
+                if mapped && super::moodle_tasks::enabled() {
+                    let name = plan_name.clone();
+                    menu = menu.separator().submenu_with_icon(Some(menu_icon("calendar-check")), tr("Fristen dieses Kurses"), window, cx, move |m, _, cx| super::widgets::course_plan_items(m, course, name.clone(), cx));
                 }
                 menu.separator().item(PopupMenuItem::new(tr("In Moodle öffnen")).icon(menu_icon("globe")).on_click(move |_, _, cx| {
                     let url = b.read(cx).site().map(|s| moodle::course_url(&s, course));

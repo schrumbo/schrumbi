@@ -60,7 +60,7 @@ Then the page has three parts: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) 
 
 - The due dates also show in the overview and the semester, with a small cloud. Schrumbi writes nothing into your study folder for this.
 - If you subscribed to the Moodle calendar, the assignment replaces the calendar entry; notes and status stay.
-- {ui:Abgeben} on a deadline leads here. A Moodle due date can only be moved or deleted in Moodle.
+- {ui:Abgeben} on a deadline leads here.
 
 | State | Means |
 |---|---|
@@ -69,6 +69,21 @@ Then the page has three parts: {ui:Dateien}, {ui:Abgaben} ({key:goMoodleTasks}) 
 | {ui:Bewertet} | grade and feedback are there |
 | {ui:Noch möglich} | due date passed, but Moodle still accepts it |
 | {ui:Geschlossen} | nothing goes anymore |
+
+### Deadlines with Care
+
+Moodle due dates are often just placeholders. So Schrumbi only warns in red once you have touched the assignment: set a status, linked a file, set your own date or uploaded something in Moodle.
+
+| Action | Effect |
+|---|---|
+| {ui:Entfällt} in the right-click menu or the {ui:Mehr} menu | nothing to hand in, no warning; {ui:Wieder offen} brings it back |
+| {ui:Eigene Frist…} or drag the entry to a day | your date counts, Moodle's stays next to it |
+| {ui:Fristen dieses Kurses} → {ui:Nur als Hinweis} | the course's deadlines are optional and disappear once they pass |
+| {ui:Fristen dieses Kurses} → {ui:Nicht einplanen} | deadlines show only here under {ui:Abgaben} |
+
+- If Moodle changes a due date you set your own date for, yours stays. Schrumbi shows the change with {ui:Übernehmen} and ×.
+- Assignments without a due date show under {ui:Ohne Frist}. With your own date they join the planner.
+- If a course often has nothing to hand in, Schrumbi asks once at the top of the list. × never asks again.
 
 ### Hand In
 

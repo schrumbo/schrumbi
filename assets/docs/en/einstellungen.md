@@ -4,7 +4,7 @@
 
 | Page | Here you set |
 |---|---|
-| {ui:Allgemein} | Appearance, custom themes, language, naming pattern, sidebar, reminders |
+| {ui:Allgemein} | Appearance, custom themes, language, naming pattern, sidebar, reminders, warning colours |
 | {ui:Semester} | Lecture period, breaks, holidays |
 | {ui:Module} | Codes, folders, links, recurring deadlines, timetable |
 | {ui:Notizen} | Editor, font size, personal dictionary, saving, PDF export, Obsidian |

@@ -83,17 +83,36 @@ fn commands(cx: &App) -> Vec<Command> {
             let closed = l.status(&a).is_closed();
             let (target, label) = if a.upload { (Status::Uploaded, tr("Hochgeladen")) } else { (Status::Done, tr("Erledigt")) };
             let toggle = id.clone();
-            if !l.is_moodle(&a.id) {
-                add(&current, trf("%@: %@", &[&a.title, &if closed { tr("Automatisch erkennen") } else { label }]), "circle-check", None, Run::Call(Rc::new(move |cx| {
-                    let status = if closed { None } else { Some(target) };
-                    act(cx, |l| l.set_status(status, &toggle, true));
-                })));
+            let moodle = l.is_moodle(&a.id);
+            let target = if moodle { Status::Done } else { target };
+            let label = if moodle { tr("Erledigt") } else { label };
+            add(&current, trf("%@: %@", &[&a.title, &if closed { tr("Wieder offen") } else { label }]), "circle-check", None, Run::Call(Rc::new(move |cx| {
+                let status = if closed { None } else { Some(target) };
+                act(cx, |l| l.set_status(status, &toggle, true));
+            })));
+            if !closed {
+                let skip = id.clone();
+                add(&current, trf("%@: %@", &[&a.title, &tr("Entfällt – nicht mehr warnen")]), "circle-minus", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.set_status(Some(Status::Skipped), &skip, true)))));
             }
-            if !a.is_manual() && !l.is_moodle(&a.id) {
+            if moodle || !a.is_manual() {
                 let move_id = id.clone();
-                add(&current, trf("%@: %@", &[&a.title, &tr("Termin verschieben…")]), "calendar-clock", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.reschedule_id = Some(move_id.clone())))));
+                add(&current, trf("%@: %@", &[&a.title, &if moodle { tr("Eigene Frist…") } else { tr("Termin verschieben…") }]), "calendar-clock", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.reschedule_id = Some(move_id.clone())))));
+            }
+            if let Some(course) = l.moodle_task(&a.id).map(|t| t.course) {
+                use crate::core::model::CoursePlan;
+                let name = l.module(&a).map(|m| m.name.clone()).unwrap_or_default();
+                let now = l.course_plan(course);
+                for (plan, word) in [(None, tr("Einplanen")), (Some(CoursePlan::Hint), tr("Nur als Hinweis")), (Some(CoursePlan::Off), tr("Nicht einplanen"))] {
+                    if plan == now {
+                        continue;
+                    }
+                    let name = name.clone();
+                    add(&current, trf("Fristen aus „%@“: %@", &[&name, &word]), "calendar-check", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.set_course_plan(course, &name, plan)))));
+                }
             }
         }
+        let warnings = crate::core::prefs::with(|p| p.deadline_warnings);
+        add(&general, if warnings { tr("Fristen ruhig anzeigen (Warnfarben aus)") } else { tr("Überfällige Fristen wieder rot warnen") }, if warnings { "bell-off" } else { "circle-alert" }, None, Run::Call(Rc::new(move |cx| super::settings::set_deadline_warnings(!warnings, cx))));
         if let Some(path) = l.active_document.clone().filter(|p| l.buffers.get(p).is_some_and(|b| b.conflict.is_some())) {
             let group = tr("Notiz außerhalb geändert");
             let (compare, reload, keep) = (path.clone(), path.clone(), path);
