@@ -309,13 +309,15 @@ fn bundle(id: &'static str, title: String, icon_name: &str, tint: Hsla, open: bo
 
 fn attention(lib: &Library, t: &Theme) -> Option<Div> {
     let unconfirmed = lib.unconfirmed();
-    let overdue: Vec<&Assignment> = lib.action_items().iter().filter(|a| lib.status(a) != Status::Ready).collect();
+    let calm = lib.calm;
+    let overdue: Vec<&Assignment> = if calm { lib.still_open().iter().collect() } else { lib.action_items().iter().filter(|a| lib.status(a) != Status::Ready).collect() };
     if unconfirmed.is_empty() && overdue.is_empty() {
         return None;
     }
     let mut col = div().flex().flex_col().gap(px(space::S));
     if !overdue.is_empty() {
-        col = col.child(bundle("overdue", format!("{} ({})", tr("Überfällig"), overdue.len()), "circle-alert", t.red, lib.show_overdue, |l| l.show_overdue = !l.show_overdue, None, lib, &overdue, t));
+        let (title, glyph, tint) = if calm { (tr("Noch offen"), "clock", t.blue) } else { (tr("Überfällig"), "circle-alert", t.red) };
+        col = col.child(bundle("overdue", format!("{title} ({})", overdue.len()), glyph, tint, lib.show_overdue, |l| l.show_overdue = !l.show_overdue, None, lib, &overdue, t));
     }
     if !unconfirmed.is_empty() {
         let ids: Vec<String> = unconfirmed.iter().map(|a| a.id.clone()).collect();

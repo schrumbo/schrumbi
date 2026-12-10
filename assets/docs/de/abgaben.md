@@ -43,7 +43,7 @@ Termine landen beim passenden Modul, wenn Kürzel oder Name im Kurs stehen. Im F
 
 - Rechtsklick auf den Eintrag → {ui:Entfällt}: keine Warnung, keine Erinnerung, zählt nicht als verpasst. Der Eintrag steht danach unter {ui:Erledigt}. Rückgängig im Hinweis unten oder mit {ui:Wieder offen}.
 - Palette: {ui:Entfällt – nicht mehr warnen} für den gewählten Eintrag.
-- {key:OpenSettings} → {ui:Allgemein} → {ui:Überfällige Fristen rot warnen} aus: alle Fristen werden ruhig angezeigt, ohne Rot, und nichts zählt als verpasst. In der Palette: {ui:Fristen ruhig anzeigen (Warnfarben aus)}.
+- {key:OpenSettings} → {ui:Allgemein} → {ui:Überfällige Fristen rot warnen} aus: alle Fristen werden ruhig angezeigt, ohne Rot, und nichts zählt als verpasst. Was noch offen ist, steht in der {ui:Übersicht} unter {ui:Noch offen}. In der Palette: {ui:Fristen ruhig anzeigen (Warnfarben aus)}.
 
 ## Kalender
 

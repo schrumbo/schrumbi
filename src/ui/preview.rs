@@ -149,7 +149,8 @@ impl Render for FilePreview {
         let Some(path) = self.path.clone() else {
             return unavailable("eye", tr("Keine Datei ausgewählt"), tr("Die Vorschau zeigt die ausgewählte Datei. ↩ öffnet sie als Tab."), &t).into_any_element();
         };
-        let (title, folder) = state::read(cx, |l| (l.note_title(&path), path.parent().map(|p| l.relative_path(p).replace('/', " › ")).unwrap_or_default()));
+        let copy = path.starts_with(std::env::temp_dir());
+        let (title, folder) = state::read(cx, |l| (l.note_title(&path), if copy { tr("Vorübergehende Kopie") } else { path.parent().map(|p| l.relative_path(p).replace('/', " › ")).unwrap_or_default() }));
         let (reveal, open, default_app) = (path.clone(), path.clone(), path.clone());
         let body: AnyElement = if let Some(pdf) = &self.pdf {
             pdf.clone().into_any_element()
@@ -228,8 +229,10 @@ impl Render for FilePreview {
                         .border_color(t.separator)
                         .child(file_icon(&path, iconsize::L))
                         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(space::XXS)).child(div().font_weight(FontWeight::BOLD).truncate().child(title)).child(div().text_size(px(font::CAPTION)).text_color(t.secondary).truncate().child(folder)))
-                        .child(Button::new("preview-reveal").ghost().small().icon(menu_icon("folder")).tooltip(super::platform::reveal_label()).on_click(move |_, _, _| library::reveal(&reveal)))
-                        .child(Button::new("preview-open").primary().small().label(tr("Öffnen")).tooltip(tr("Als Tab öffnen (↩ in der Suche, Doppelklick in der Liste)")).on_click(move |_, _, cx| act(cx, |l| l.open_file(&open)))),
+                        .when(!copy, |d| {
+                            d.child(Button::new("preview-reveal").ghost().small().icon(menu_icon("folder")).tooltip(super::platform::reveal_label()).on_click(move |_, _, _| library::reveal(&reveal)))
+                                .child(Button::new("preview-open").primary().small().label(tr("Öffnen")).tooltip(tr("Als Tab öffnen (↩ in der Suche, Doppelklick in der Liste)")).on_click(move |_, _, cx| act(cx, |l| l.open_file(&open))))
+                        }),
                 )
             })
             .child(div().flex_1().min_h_0().child(body))

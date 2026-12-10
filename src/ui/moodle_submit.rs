@@ -617,8 +617,8 @@ impl SubmitView {
         }
         let status = snapshot.status.get(&id).cloned();
         let me = cx.weak_entity();
-        let shown = (picks.clone(), text);
-        super::sheets::show_sheet(440., window, cx, move |_, _| Confirm { task, status, picks, accepted: false, then: Some(Box::new(move |accept, cx| {
+        let shown = (picks.clone(), text.clone());
+        super::sheets::show_sheet(440., window, cx, move |_, _| Confirm { task, status, picks, text, accepted: false, then: Some(Box::new(move |accept, cx| {
             let _ = me.update(cx, |v, cx| v.send(id, true, accept, shown, cx));
         })) });
     }
@@ -759,7 +759,7 @@ impl SubmitView {
         let submitted = snapshot.status.get(&id).is_some_and(|s| s.stage == Stage::Submitted);
         let me = cx.weak_entity();
         let (title, ok) = if submitted { (tr("Abgabe entfernen?"), tr("Abgabe entfernen")) } else { (tr("Entwurf entfernen?"), tr("Entwurf entfernen")) };
-        super::sheets::ask(window, cx, title, tr("Die Dateien in Moodle werden gelöscht. Deine Dateien hier bleiben."), ok, true, move |cx| {
+        super::sheets::ask(window, cx, title, tr("In Moodle wird alles gelöscht. Deine Dateien und dein Text bleiben hier als Entwurf."), ok, true, move |cx| {
             let task = task.clone();
             let _ = me.update(cx, |v, cx| v.remove(task, cx));
         });
@@ -768,6 +768,7 @@ impl SubmitView {
     fn remove(&mut self, task: Task, cx: &mut Context<Self>) {
         let id = task.id;
         let user = self.snapshot(cx).user;
+        let (picks, text) = self.picks(id, cx);
         self.busy = Some((id, "remove"));
         let job = cx.background_spawn(async move { client().and_then(|c| c.remove(&task, user)) });
         cx.spawn(async move |v, cx| {
@@ -779,7 +780,17 @@ impl SubmitView {
                         let mut snapshot = (*v.snapshot(cx)).clone();
                         snapshot.status.insert(id, status);
                         moodle_tasks::put(snapshot, cx);
+                        moodle_tasks::keep_drafts(cx, |d| match assign::kept_after_removal(picks, text, chrono::Utc::now().timestamp()) {
+                            Some(kept) => {
+                                d.items.insert(id, kept);
+                            }
+                            None => {
+                                d.items.remove(&id);
+                            }
+                        });
                         v.editing.remove(&id);
+                        v.text_for = None;
+                        v.load_text(cx);
                         act(cx, |l| l.notify(tr("In Moodle entfernt"), "trash-2", None, None));
                     }
                     Err(e) => v.problem = Some((id, Problem::Other(e.message()))),
@@ -1848,6 +1859,7 @@ struct Confirm {
     task: Task,
     status: Option<assign::Status>,
     picks: Vec<Pick>,
+    text: String,
     accepted: bool,
     then: Option<Then>,
 }
@@ -1878,10 +1890,13 @@ impl Render for Confirm {
         let t = Theme::get(cx);
         let due = self.task.due_for(self.status.as_ref());
         let count = self.picks.len();
-        let files = match count {
-            0 => tr("Nur Text"),
-            1 => tr("1 Datei"),
-            n => trf("%@ Dateien", &[&n.to_string()]),
+        let excerpt = self.text.lines().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);
+        let files = match (count, excerpt.is_some()) {
+            (0, _) => tr("Nur Text"),
+            (1, false) => tr("1 Datei"),
+            (n, false) => trf("%@ Dateien", &[&n.to_string()]),
+            (1, true) => tr("1 Datei und Text"),
+            (n, true) => trf("%@ Dateien und Text", &[&n.to_string()]),
         };
         let line = if due > 0 { format!("{files} · {}", trf("bis %@", &[&when(due)])) } else { files };
         let mut names = div().flex().flex_col().gap(px(space::XXS)).text_size(px(font::CALLOUT));
@@ -1891,7 +1906,10 @@ impl Render for Confirm {
         if count > NAMED {
             names = names.child(caption(trf("+ %@ weitere", &[&(count - NAMED).to_string()]), &t));
         }
-        let locks = self.task.drafts;
+        if let Some(line) = excerpt {
+            names = names.child(div().flex().items_center().gap(px(space::S)).child(icon("text", iconsize::S, t.secondary)).child(div().truncate().text_color(t.secondary).child(line)));
+        }
+        let locks = self.task.drafts && !(self.task.team && self.task.team_all);
         let statement = self.needs_statement().then(|| {
             Checkbox::new("abgabe-statement").label(self.task.statement.clone()).checked(self.accepted).on_click(cx.listener(|c, v: &bool, _, cx| {
                 c.accepted = *v;

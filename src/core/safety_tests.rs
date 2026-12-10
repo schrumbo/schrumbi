@@ -449,4 +449,22 @@ fn dragging_a_moodle_deadline_never_moves_its_calendar_entry() {
     lib.move_deadline("manual.a", later);
     assert_eq!(lib.state.manual.iter().find(|m| m.id == "a").unwrap().due, at, "the hidden calendar entry stays");
     assert_eq!(lib.assignment("manual.a").unwrap().due.timestamp(), later.timestamp(), "the drag is the user's own date");
+    lib.move_deadline("manual.a", at);
+    assert!(!lib.state.moved.contains_key("manual.a") && !lib.state.moodle_seen.contains_key("manual.a"), "dragged back onto Moodle's date, Moodle's date again");
+}
+
+#[test]
+fn calm_deadlines_still_show_what_can_be_handed_in() {
+    use super::moodle::assign::{Snapshot, Stage, Status as Sub, Task};
+    use std::sync::Arc;
+    let (_root, mut lib) = moodle_library("moodle-calm");
+    let now = chrono::Utc::now().timestamp();
+    let mut snapshot = Snapshot { site: "https://moodle.beispiel.de".into(), tasks: vec![Task { id: 4, cmid: 104, course: 5, name: "Blatt 4".into(), due: now - 86400, cutoff: now + 86400, drafts: true, ..Default::default() }], ..Default::default() };
+    snapshot.status.insert(4, Sub { stage: Stage::Draft, text: "Lösung".into(), can_edit: true, ..Default::default() });
+    lib.set_moodle(Some(Arc::new(snapshot)));
+    lib.reevaluate_calm(false);
+    assert_eq!(lib.action_items().len(), 1, "a late draft counts while warnings are on");
+    lib.reevaluate_calm(true);
+    assert!(lib.action_items().is_empty(), "calm counts nothing as missed");
+    assert_eq!(lib.still_open().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["moodle.104"], "but the draft stays in sight");
 }

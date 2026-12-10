@@ -98,7 +98,7 @@ Moodle-Fristen sind oft nur Platzhalter. Deshalb warnt Schrumbi erst rot, wenn d
 - Was du auswählst oder tippst, bleibt gespeichert, auch offline oder nach einem Absturz.
 - Das Auge zeigt eine Datei im Vorschaufenster, ebenso Doppelklick, {key:space} auf der Zeile oder Rechtsklick → {ui:Vorschau}. Dort steht auch {ui:Mit Standard-App öffnen}. Das gilt für deine Dateien, die in Moodle und die Feedbackdateien.
 - Dateien, die du einer Moodle-Frist zuordnest, stehen schon in der Abgabe, solange du sie nicht geändert hast und in Moodle nichts liegt. Zuordnen: Datei auf die Frist ziehen, {ui:Datei zuordnen…} an der Frist, Rechtsklick auf die Datei → {ui:Abgabe zuordnen} oder in der Palette. Hebst du die Zuordnung auf, verschwindet die Datei wieder. Abgegeben wird erst nach deiner Bestätigung.
-- {ui:Abgabe ändern} und im Menü {ui:Abgabe entfernen} oder {ui:Entwurf entfernen}, solange Moodle es erlaubt.
+- {ui:Abgabe ändern} und im Menü {ui:Abgabe entfernen} oder {ui:Entwurf entfernen}, solange Moodle es erlaubt. Deine Dateien und dein Text bleiben danach hier als Entwurf.
 - Erlaubt dein Moodle das Abgeben nur im Browser, steht das da, mit {ui:In Moodle öffnen}.
 
 ### Kommentare und Feedback

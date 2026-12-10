@@ -425,6 +425,7 @@ pub struct Library {
     /// Linked files the last scan did not find.
     gone_links: HashSet<PathBuf>,
     action_items: Vec<Assignment>,
+    still_open: Vec<Assignment>,
     listings: Listings,
     scan_generation: u64,
     toast_counter: u64,
@@ -613,6 +614,7 @@ impl Library {
             filing_request: None,
             gone_links: HashSet::new(),
             action_items: Vec::new(),
+            still_open: Vec::new(),
             listings: HashMap::new(),
             scan_generation: 0,
             toast_counter: 0,
@@ -1833,9 +1835,14 @@ impl Library {
 
     /// Cheap: status from cached folder listings, no disk access.
     pub fn reevaluate(&mut self) {
+        self.reevaluate_calm(!prefs::with(|p| p.deadline_warnings));
+    }
+
+    /// Re-evaluates with deadlines shown calmly or not.
+    pub fn reevaluate_calm(&mut self, calm: bool) {
         let Some(config) = self.config.as_ref() else { return };
         self.evaluations = scanner::evaluate(&self.assignments, &self.listings, config, &self.state, self.now, self.root.as_deref(), &self.gone_links);
-        self.calm = !prefs::with(|p| p.deadline_warnings);
+        self.calm = calm;
         if let Some(snapshot) = &self.moodle {
             for (id, task) in &self.moodle_owned {
                 if let (Some(e), Some(task)) = (self.evaluations.get_mut(id), snapshot.task(*task)) {
@@ -1857,6 +1864,9 @@ impl Library {
         let mut actions: Vec<Assignment> = self.assignments.iter().filter(|a| self.needs_action(a)).cloned().collect();
         actions.sort_by(|a, b| b.due.cmp(&a.due));
         self.action_items = actions;
+        let mut open: Vec<Assignment> = if self.calm { self.assignments.iter().filter(|a| self.past_and_meant(a) && self.status(a) != Status::Ready).cloned().collect() } else { Vec::new() };
+        open.sort_by_key(|a| std::cmp::Reverse(a.due));
+        self.still_open = open;
         self.changed();
     }
 
@@ -2477,6 +2487,11 @@ impl Library {
         &self.action_items
     }
 
+    /// With calm deadlines: past ones that are not done yet, newest first, shown without counting as missed.
+    pub fn still_open(&self) -> &[Assignment] {
+        &self.still_open
+    }
+
     /// Ready submissions past their deadline that only need an upload confirmation.
     pub fn unconfirmed(&self) -> Vec<&Assignment> {
         self.action_items.iter().filter(|a| self.status(a) == Status::Ready).collect()
@@ -2506,6 +2521,10 @@ impl Library {
         if self.calm {
             return self.now > a.due && self.status(a) == Status::Ready;
         }
+        self.past_and_meant(a)
+    }
+
+    fn past_and_meant(&self, a: &Assignment) -> bool {
         self.now > a.due && !self.is_done(a) && !(self.is_moodle(&a.id) && (a.optional || !self.moodle_confirmed(&a.id)))
     }
 
@@ -3275,7 +3294,7 @@ impl Library {
         if !announce {
             return;
         }
-        let label = status.or_else(|| self.assignment(id).map(|a| self.status(a))).map_or_else(|| tr("Automatisch"), Status::label);
+        let label = status.or_else(|| self.assignment(id).map(|a| self.status(a))).map_or_else(|| tr("Wieder offen"), Status::label);
         let message = if matches!(status, Some(Status::Done | Status::Uploaded)) { trf("%@ erledigt", &[&title]) } else { trf("%@: %@", &[&title, &label]) };
         self.commit(message, status.map_or("undo-2", Status::icon), vec![before]);
     }
@@ -4229,6 +4248,7 @@ impl Library {
     pub fn move_occurrence(&mut self, id: &str, date: Option<DateTime<Utc>>) {
         let before = self.state_snapshot();
         let moodle = self.moodle_due(id);
+        let date = date.filter(|d| moodle != Some(d.timestamp()));
         match date {
             Some(d) => self.state.moved.insert(id.into(), d),
             None => self.state.moved.remove(id),

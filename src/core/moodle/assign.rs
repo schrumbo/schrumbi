@@ -843,6 +843,12 @@ pub struct Drafts {
     pub declined: BTreeMap<i64, BTreeSet<PathBuf>>,
 }
 
+/// What stays here when a submission is taken out of Moodle: its text and the user's own files, as a draft.
+pub fn kept_after_removal(picks: Vec<Pick>, text: String, at: i64) -> Option<Draft> {
+    let picks: Vec<Pick> = picks.into_iter().filter(|p| matches!(p, Pick::Local(_))).collect();
+    (!picks.is_empty() || !text.trim().is_empty()).then_some(Draft { picks, text, touched: true, at })
+}
+
 /// Linked files that fill an untouched submission: only when Moodle answered and holds nothing, never one the user
 /// took out, at most `max`.
 pub fn prefill(status: Option<&Status>, linked: Vec<PathBuf>, declined: Option<&BTreeSet<PathBuf>>, max: usize) -> Vec<Pick> {

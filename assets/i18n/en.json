@@ -2651,5 +2651,10 @@
   "Fristen aus „%@“ eingeplant": "Deadlines from “%@” planned",
   "Eigene Frist: %@": "Own deadline: %@",
   "Moodle-Frist": "Moodle deadline",
-  "Die Auswahl hat sich geändert. Bitte noch einmal prüfen.": "The selection changed. Please check it again."
+  "Die Auswahl hat sich geändert. Bitte noch einmal prüfen.": "The selection changed. Please check it again.",
+  "In Moodle wird alles gelöscht. Deine Dateien und dein Text bleiben hier als Entwurf.": "Everything in Moodle is deleted. Your files and your text stay here as a draft.",
+  "1 Datei und Text": "1 file and text",
+  "%@ Dateien und Text": "%@ files and text",
+  "Noch offen": "Still open",
+  "Vorübergehende Kopie": "Temporary copy"
 }

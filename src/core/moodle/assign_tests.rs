@@ -386,3 +386,13 @@ fn linked_files_fill_only_an_untouched_submission() {
     let declined = BTreeSet::from([a.clone()]);
     assert_eq!(prefill(Some(&empty), linked(), Some(&declined), 1), vec![Pick::Local(b)], "a file the user took out never comes back");
 }
+
+#[test]
+fn taking_a_submission_out_of_moodle_keeps_the_text_here() {
+    use std::path::PathBuf;
+    let remote = Pick::Remote(SubFile { name: "Blatt.pdf".into(), ..Default::default() });
+    let local = Pick::Local(PathBuf::from("/s/A.pdf"));
+    let kept = kept_after_removal(vec![remote.clone(), local.clone()], "Meine Lösung".into(), 7).unwrap();
+    assert_eq!((kept.picks, kept.text.as_str(), kept.touched), (vec![local], "Meine Lösung", true), "Moodle's copies go, the text and own files stay");
+    assert!(kept_after_removal(vec![remote], "  ".into(), 7).is_none(), "nothing to keep, no draft");
+}
