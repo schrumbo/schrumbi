@@ -170,6 +170,8 @@ pub struct Prefs {
     pub reminders_enabled: bool,
     pub reminder_hours: i64,
     pub reminder_day_before: bool,
+    /// Passed and close deadlines stand out in red and bold; off shows every date calmly and counts nothing as missed.
+    pub deadline_warnings: bool,
     /// UI language code; empty follows the system.
     pub language: String,
     pub note_accent: String,
@@ -292,6 +294,14 @@ pub struct Prefs {
     pub moodle_seen: bool,
     /// Moodle courses the user folded (`true`) or unfolded (`false`) against their default, by course id.
     pub moodle_folded: BTreeMap<String, bool>,
+    /// Assignments from Moodle show among the deadlines and can be handed in from Schrumbi.
+    pub moodle_assignments: bool,
+    /// The offer to hand in from Schrumbi was answered or closed.
+    pub moodle_offer_closed: bool,
+    /// System notifications per kind of Moodle news, by kind key; missing kinds follow their default.
+    pub moodle_alerts: BTreeMap<String, bool>,
+    /// The part of the Moodle page used last: `files`, `tasks` or `news`.
+    pub moodle_part: String,
 }
 
 impl Default for Prefs {
@@ -300,6 +310,7 @@ impl Default for Prefs {
             reminders_enabled: true,
             reminder_hours: 3,
             reminder_day_before: true,
+            deadline_warnings: true,
             language: String::new(),
             note_accent: DEFAULT_ACCENT.into(),
             pdf_positions: Default::default(),
@@ -372,6 +383,10 @@ impl Default for Prefs {
             moodle_sort: false,
             moodle_seen: false,
             moodle_folded: BTreeMap::new(),
+            moodle_assignments: false,
+            moodle_offer_closed: false,
+            moodle_alerts: BTreeMap::new(),
+            moodle_part: String::new(),
         }
     }
 }

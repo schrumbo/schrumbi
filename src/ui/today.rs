@@ -32,6 +32,7 @@ pub fn render(lib: &Library, width: f32, setup: Option<AnyElement>, covers_calen
         .children(attention(lib, t))
         .children(inbox_hint(lib, t))
         .children(cards_hint(t))
+        .children(moodle_hint(lib, t))
         .child(board::render(width < 7. * 100. + 36. + 48.))
         .children(exams(lib, t))
         .children(recent_notes(t))
@@ -150,9 +151,12 @@ fn next_action(lib: &Library, t: &Theme) -> Stateful<Div> {
     let file_button = |a: &Assignment| {
         let id = a.id.clone();
         let has_files = !lib.evaluation(a).files.is_empty();
+        let moodle = lib.is_moodle(&a.id);
         (a.kind == Kind::Submission).then(|| {
             let button = Button::new("next-file").primary();
-            if has_files {
+            if moodle {
+                button.label(tr("Abgeben")).on_click(move |_, _, cx| super::upload::begin(&id, cx))
+            } else if has_files {
                 button.label(tr("Hochladen")).on_click(move |_, _, cx| super::upload::begin(&id, cx))
             } else {
                 button.label(tr("Datei ablegen…")).on_click(move |_, _, cx| super::platform::pick_files_for_filing(Some(id.clone()), cx))
@@ -237,7 +241,7 @@ fn chips(lib: &Library, items: &[&Assignment], t: &Theme) -> Div {
             .child(div().text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).child(module_tag(&m.map_or("?".to_string(), |m| m.badge()), tint)))
             .child(div().text_size(px(font::CALLOUT)).child(a.title.clone()))
             .child(caption(day::day_label(a.due, lib.now), t))
-            .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx));
+            .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx));
         super::motion::flip(format!("chip-{}", a.id), chip)
     }))
 }
@@ -305,13 +309,15 @@ fn bundle(id: &'static str, title: String, icon_name: &str, tint: Hsla, open: bo
 
 fn attention(lib: &Library, t: &Theme) -> Option<Div> {
     let unconfirmed = lib.unconfirmed();
-    let overdue: Vec<&Assignment> = lib.action_items().iter().filter(|a| lib.status(a) != Status::Ready).collect();
+    let calm = lib.calm;
+    let overdue: Vec<&Assignment> = if calm { lib.still_open().iter().collect() } else { lib.action_items().iter().filter(|a| lib.status(a) != Status::Ready).collect() };
     if unconfirmed.is_empty() && overdue.is_empty() {
         return None;
     }
     let mut col = div().flex().flex_col().gap(px(space::S));
     if !overdue.is_empty() {
-        col = col.child(bundle("overdue", format!("{} ({})", tr("Überfällig"), overdue.len()), "circle-alert", t.red, lib.show_overdue, |l| l.show_overdue = !l.show_overdue, None, lib, &overdue, t));
+        let (title, glyph, tint) = if calm { (tr("Noch offen"), "clock", t.blue) } else { (tr("Überfällig"), "circle-alert", t.red) };
+        col = col.child(bundle("overdue", format!("{title} ({})", overdue.len()), glyph, tint, lib.show_overdue, |l| l.show_overdue = !l.show_overdue, None, lib, &overdue, t));
     }
     if !unconfirmed.is_empty() {
         let ids: Vec<String> = unconfirmed.iter().map(|a| a.id.clone()).collect();
@@ -361,6 +367,18 @@ fn cards_hint(t: &Theme) -> Option<Stateful<Div>> {
             .child(icon("layers", iconsize::S, t.accent))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(if count == 1 { tr("1 Karte wartet") } else { trf("%@ Karten warten", &[&count.to_string()]) }))
             .child(hint_button("cards-now", tr("Lernen"), go))
+    })
+}
+
+/// Unread news from Moodle, one click away; never more than one quiet line.
+fn moodle_hint(lib: &Library, t: &Theme) -> Option<Stateful<Div>> {
+    let count = lib.moodle_unread();
+    let go = |cx: &mut App| super::moodle_page::open_part(super::moodle_page::Part::News, cx);
+    (count > 0).then(|| {
+        hint_banner("moodle-hint", t, go)
+            .child(icon("cloud", iconsize::S, t.accent))
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(if count == 1 { tr("1 Neues aus Moodle") } else { trf("%@ Neues aus Moodle", &[&count.to_string()]) }))
+            .child(hint_button("moodle-now", tr("Ansehen"), go))
     })
 }
 

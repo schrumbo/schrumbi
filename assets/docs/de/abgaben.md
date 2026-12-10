@@ -39,6 +39,12 @@ Termine landen beim passenden Modul, wenn Kürzel oder Name im Kurs stehen. Im F
 - Termin aus einer Regel: {ui:Termin verschieben…} im Rechtsklick-Menü des Eintrags. {ui:Ursprünglicher Termin} stellt das alte Datum wieder her.
 - Eigene und importierte Einträge: Datum direkt in den Details unter {ui:Fällig} ändern.
 
+## Fristen ignorieren
+
+- Rechtsklick auf den Eintrag → {ui:Entfällt}: keine Warnung, keine Erinnerung, zählt nicht als verpasst. Der Eintrag steht danach unter {ui:Erledigt}. Rückgängig im Hinweis unten oder mit {ui:Wieder offen}.
+- Palette: {ui:Entfällt – nicht mehr warnen} für den gewählten Eintrag.
+- {key:OpenSettings} → {ui:Allgemein} → {ui:Überfällige Fristen rot warnen} aus: alle Fristen werden ruhig angezeigt, ohne Rot, und nichts zählt als verpasst. Was noch offen ist, steht in der {ui:Übersicht} unter {ui:Noch offen}. In der Palette: {ui:Fristen ruhig anzeigen (Warnfarben aus)}.
+
 ## Kalender
 
 - {ui:Kalender exportieren (.ics)…} schreibt die Termine des aktuellen Semesters und deinen Stundenplan in eine Datei.

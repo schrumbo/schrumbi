@@ -92,6 +92,10 @@ const SYNONYMS: &[(&str, &str)] = &[
     ("autosave", "Sichern"),
     ("benachrichtigung", "Mitteilungen vor Deadlines"),
     ("notification", "Mitteilungen vor Deadlines"),
+    ("warn", "Überfällige Fristen rot warnen"),
+    ("rot", "Überfällige Fristen rot warnen"),
+    ("ruhig", "Überfällige Fristen rot warnen"),
+    ("überfällig", "Überfällige Fristen rot warnen"),
     ("ics", "Kalenderdatei aktuell halten"),
     ("apple", "Mit Apple Kalender abgleichen"),
     ("icloud", "Mit Apple Kalender abgleichen"),
@@ -171,6 +175,9 @@ const SEARCHABLE: &[(&str, Tab)] = &[
     ("Mitteilungen vor Deadlines", Tab::General),
     ("Erinnern", Tab::General),
     ("Zusätzlich am Vortag (Pflichtabgaben)", Tab::General),
+    ("Überfällige Fristen rot warnen", Tab::General),
+    ("Aus Moodle", Tab::General),
+    ("Abgaben aus Moodle", Tab::General),
     ("Kalenderdatei aktuell halten", Tab::General),
     ("Mit Apple Kalender abgleichen", Tab::General),
     ("Adresse", Tab::General),
@@ -1096,9 +1103,24 @@ impl Settings {
                     prefs::update(|p| p.reminder_day_before = v);
                     state::sync_reminders(cx);
                 }), t),
+                row(tr("Überfällige Fristen rot warnen"), Switch::new("g-warnings").checked(p.deadline_warnings).on_click(|v, _, cx| set_deadline_warnings(*v, cx)), t),
             ],
             t,
         );
+        let tasks_on = p.moodle_assignments;
+        let mut moodle_rows = vec![row(tr("Abgaben aus Moodle"), Switch::new("g-moodle-tasks").checked(tasks_on).on_click(|v, _, cx| super::moodle_tasks::set_enabled(*v, cx)), t)];
+        if tasks_on {
+            for kind in crate::core::moodle::assign::Kind::ALL {
+                let on = p.moodle_alerts.get(kind.key()).copied().unwrap_or_else(|| kind.alerts_by_default());
+                moodle_rows.push(row(kind.label(), Switch::new(SharedString::from(format!("g-moodle-{}", kind.key()))).checked(on).on_click(move |v, _, _| {
+                    let v = *v;
+                    prefs::update(|p| {
+                        p.moodle_alerts.insert(kind.key().into(), v);
+                    });
+                }), t));
+            }
+        }
+        let moodle = section(Some(tr("Aus Moodle")), Some(if tasks_on { tr("Aufgaben, Kommentare und Noten aus Moodle. Die Schalter darunter zeigen Mitteilungen des Systems; in der App steht alles unter Moodle → Neues.") } else { tr("Aufgaben aus deinen Kursen in der Planung und direkt hier abgeben.") }), moodle_rows, t);
         let source_root = state::read(cx, |l| l.root.clone()).unwrap_or_default().to_string_lossy().to_string();
         let source_value = p.calendar_sources.get(&source_root).cloned().unwrap_or_default();
         let mut fields = std::mem::take(&mut self.fields);
@@ -1241,7 +1263,7 @@ impl Settings {
             ],
             t,
         );
-        div().flex().flex_col().gap(px(space::XL)).child(language).children(own_designs).child(studium).child(naming).child(filing).child(grades).child(sidebar).child(hints).child(reminders).child(incoming).child(calendar).child(system).child(search).child(storage)
+        div().flex().flex_col().gap(px(space::XL)).child(language).children(own_designs).child(studium).child(naming).child(filing).child(grades).child(sidebar).child(hints).child(reminders).child(moodle).child(incoming).child(calendar).child(system).child(search).child(storage)
     }
 }
 
@@ -3015,4 +3037,17 @@ mod tests {
             assert!(SEARCHABLE.iter().any(|(k, _)| k == target), "{word} points nowhere");
         }
     }
+}
+
+/// Switches the red and bold deadline warnings on or off everywhere, undoable from the confirmation.
+pub fn set_deadline_warnings(on: bool, cx: &mut App) {
+    prefs::update(|p| p.deadline_warnings = on);
+    let message = if on { tr("Überfällige Fristen werden wieder rot gewarnt") } else { tr("Fristen werden ruhig angezeigt") };
+    act(cx, |l| {
+        l.reevaluate();
+        l.notify(message, if on { "circle-alert" } else { "bell-off" }, None, Some(Box::new(move |l: &mut crate::core::library::Library| {
+            prefs::update(|p| p.deadline_warnings = !on);
+            l.reevaluate();
+        })));
+    });
 }

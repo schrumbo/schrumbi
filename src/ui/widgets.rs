@@ -200,37 +200,59 @@ pub fn status_toggle(a: &Assignment, lib: &Library, size: f32, t: &Theme) -> Sta
         .on_click(move |e, _, cx| {
             cx.stop_propagation();
             if e.click_count() < 2 {
-                act(cx, |l| l.toggle_done(&id));
+                if state::read(cx, |l| l.is_moodle(&id)) {
+                    super::upload::begin(&id, cx);
+                } else {
+                    act(cx, |l| l.toggle_done(&id));
+                }
             }
         })
 }
 
+/// The small cloud beside a deadline that comes from Moodle.
+pub fn moodle_mark(id: &str, t: &Theme) -> Stateful<Div> {
+    div().id(SharedString::from(format!("moodle-mark-{id}"))).flex_none().flex().items_center().tooltip(tip(tr("Aus Moodle"))).child(icon("cloud", iconsize::XS, t.tertiary))
+}
+
 /// The status actions offered in context menus and the inspector's "…" menu.
-pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
+pub fn status_menu(menu: PopupMenu, id: &str, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let lib = state::lib(cx);
     let l = lib.read(cx);
     let Some(a) = l.assignment(id).cloned() else { return menu };
     let e = l.evaluation(&a);
+    let manual = l.manual_for(&a).is_some();
+    let course = l.moodle_task(id).map(|task| (task.course, l.module(&a).map(|m| m.name.clone()).unwrap_or_default()));
+    let renames = if a.tracks_files() { super::convention_rename::named_menu_items(&e.files, cx) } else { Vec::new() };
     let mut menu = menu;
     let item = |label: String, icon_name: &'static str, f: Box<dyn Fn(&mut App)>| PopupMenuItem::new(label).icon(menu_icon(icon_name)).on_click(move |_, _, cx| f(cx));
     let set = |s: Option<Status>| {
         let id = id.to_string();
         Box::new(move |cx: &mut App| act(cx, |l| l.set_status(s, &id, true))) as Box<dyn Fn(&mut App)>
     };
-    if a.upload && !e.status.is_closed() {
+    let moodle = l.is_moodle(id);
+    if moodle {
+        let id2 = id.to_string();
+        menu = menu.item(item(tr("Abgeben…"), "file-up", Box::new(move |cx| super::upload::begin(&id2, cx)))).separator();
+    } else if a.upload && !e.status.is_closed() {
         let id2 = id.to_string();
         menu = menu.item(item(tr("Hochladen…"), "file-up", Box::new(move |cx| super::upload::begin(&id2, cx)))).separator();
     }
-    menu = if a.upload { menu.item(item(tr("Hochgeladen"), "circle-check", set(Some(Status::Uploaded)))) } else { menu.item(item(tr("Erledigt"), "circle-check", set(Some(Status::Done)))) };
-    if a.kind == Kind::Submission {
+    menu = if a.upload && !moodle { menu.item(item(tr("Hochgeladen"), "circle-check", set(Some(Status::Uploaded)))) } else { menu.item(item(tr("Erledigt"), "circle-check", set(Some(Status::Done)))) };
+    if a.kind == Kind::Submission && !moodle {
         menu = menu.item(item(tr("In Arbeit"), "circle-dot", set(Some(Status::InProgress))));
     }
     menu = menu.item(item(tr("Entfällt"), "circle-minus", set(Some(Status::Skipped))));
     if e.is_override {
-        menu = menu.separator().item(item(tr("Automatisch erkennen"), "undo-2", set(None)));
+        menu = menu.separator().item(item(if e.status == Status::Skipped { tr("Wieder offen") } else { tr("Automatisch erkennen") }, "undo-2", set(None)));
     }
     menu = menu.separator();
-    if !a.is_manual() {
+    if moodle {
+        let id2 = id.to_string();
+        menu = menu.item(item(tr("Eigene Frist…"), "calendar-clock", Box::new(move |cx| act(cx, |l| l.reschedule_id = Some(id2.clone())))));
+        if let Some((course, name)) = course {
+            menu = menu.submenu_with_icon(Some(menu_icon("calendar-check")), tr("Fristen dieses Kurses"), window, cx, move |m, _, cx| course_plan_items(m, course, name.clone(), cx));
+        }
+    } else if !a.is_manual() {
         let id2 = id.to_string();
         menu = menu.item(item(tr("Termin verschieben…"), "calendar-clock", Box::new(move |cx| act(cx, |l| l.reschedule_id = Some(id2.clone())))));
     }
@@ -241,13 +263,24 @@ pub fn status_menu(menu: PopupMenu, id: &str, cx: &App) -> PopupMenu {
             .item(item(tr("Neue Notiz"), "square-pen", Box::new(move |cx| new_assignment_note(&id3, cx))))
             .item(item(tr("Datei zuordnen…"), "link", Box::new(move |cx| act(cx, |l| l.link_pick = Some(id2.clone())))))
             .item(item(tr("Abgabeordner öffnen"), "folder", Box::new(move |_| library::open_path(&folder))));
-        for rename in super::convention_rename::named_menu_items(&e.files, cx) {
+        for rename in renames {
             menu = menu.item(rename);
         }
     }
-    if l.manual_for(&a).is_some() {
+    if manual && !moodle {
         let id2 = id.to_string();
         menu = menu.separator().item(item(tr("Löschen"), "trash-2", Box::new(move |cx| act(cx, |l| l.remove_manual(&id2)))));
+    }
+    menu
+}
+
+/// The three ways a Moodle course's dates can count, the current one checked.
+pub fn course_plan_items(mut menu: PopupMenu, course: i64, name: String, cx: &App) -> PopupMenu {
+    use crate::core::model::CoursePlan;
+    let current = state::read(cx, |l| l.course_plan(course));
+    for (plan, label) in [(None, tr("Einplanen")), (Some(CoursePlan::Hint), tr("Nur als Hinweis")), (Some(CoursePlan::Off), tr("Nicht einplanen"))] {
+        let name = name.clone();
+        menu = menu.item(PopupMenuItem::new(label).checked(current == plan).on_click(move |_, _, cx| act(cx, |l| l.set_course_plan(course, &name, plan))));
     }
     menu
 }
@@ -502,10 +535,15 @@ pub fn kbd(s: impl Into<SharedString>, t: &Theme) -> Div {
     div().px(px(space::XS)).py(px(space::XXS)).rounded(px(radius::SMALL)).bg(t.ink.opacity(0.08)).text_size(px(font::CAPTION)).text_color(t.secondary).child(s.into())
 }
 
+/// The color of what still needs the user: red, or blue when the user switched deadline warnings off and only uploads wait.
+pub fn alarm(lib: &Library, t: &Theme) -> Hsla {
+    if lib.calm { t.blue } else { t.red }
+}
+
 /// Remaining time as the Swift `DueLabel` shows it.
 pub fn due_label(lib: &Library, a: &Assignment, t: &Theme) -> Div {
     let e = lib.evaluation(a);
-    let soon = (a.due - lib.now).num_seconds() < 86400 && a.due > lib.now;
+    let soon = !lib.calm && (a.due - lib.now).num_seconds() < 86400 && a.due > lib.now;
     let (text, color) = if e.status.is_closed() {
         (e.status.label(), t.secondary)
     } else if e.status == Status::Ready && lib.needs_action(a) {
@@ -513,7 +551,7 @@ pub fn due_label(lib: &Library, a: &Assignment, t: &Theme) -> Div {
     } else if lib.needs_action(a) {
         (crate::core::day::countdown(a.due, lib.now), t.red)
     } else {
-        (crate::core::day::compact(a.due, lib.now), if soon { t.orange } else { t.secondary })
+        (if a.due < lib.now { crate::core::day::countdown(a.due, lib.now) } else { crate::core::day::compact(a.due, lib.now) }, if soon { t.orange } else { t.secondary })
     };
     div().text_size(px(font::CALLOUT)).text_color(color).child(text)
 }
@@ -545,6 +583,7 @@ pub fn assignment_row_with(lib: &Library, a: &Assignment, show_module: bool, sho
     }
     let tracks = a.tracks_files();
     let selected = lib.is_selected(&a.id);
+    let moodle = lib.is_moodle(&a.id).then(|| moodle_mark(&a.id, t));
     div()
         .id(SharedString::from(format!("row-{}", a.id)))
         .relative()
@@ -577,6 +616,7 @@ pub fn assignment_row_with(lib: &Library, a: &Assignment, show_module: bool, sho
                         .gap(px(space::S))
                         .when(a.kind != Kind::Submission, |d| d.child(icon(a.kind.icon(), iconsize::XS, t.secondary)))
                         .child(if e.status == Status::Skipped { title.line_through() } else { title })
+                        .children(moodle)
                         .when(a.optional && !e.status.is_closed(), |d| d.child(div().px(px(space::XS)).py(px(space::XXS)).rounded_full().bg(t.ink.opacity(0.08)).text_size(px(font::CAPTION2)).text_color(t.secondary).child(tr("optional")))),
                 )
                 .child(meta),
@@ -584,7 +624,7 @@ pub fn assignment_row_with(lib: &Library, a: &Assignment, show_module: bool, sho
         .child(due_label(lib, a, t))
         .children(trailing.map(|e| div().id(SharedString::from(format!("trail-{}", a.id))).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).flex().items_center().gap(px(space::S)).on_click(|_, _, cx| cx.stop_propagation()).child(e)))
         .when(tracks, |c| file_target(c, a, t))
-        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx))
+        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx))
 }
 
 thread_local! {

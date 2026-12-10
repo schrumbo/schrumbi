@@ -68,6 +68,7 @@ fn main() {
         ui::theme::apply(ui::theme::Theme::plain(false), None, cx);
         ui::state::init(cx);
         ui::notifications::init(cx);
+        ui::moodle_tasks::init(cx);
         ui::apple_calendar::init(cx);
         ui::updates::init(cx);
         ui::sync::init(cx);

@@ -15,8 +15,13 @@ use super::model::{Module, ModuleLink, StudyConfig};
 
 pub mod access;
 pub mod account;
+pub mod assign;
+pub mod plan;
 pub mod mock;
+mod mock_assign;
 pub mod record;
+#[cfg(test)]
+mod assign_tests;
 #[cfg(test)]
 mod tests;
 
@@ -116,6 +121,8 @@ pub enum Error {
     File(String),
     /// The university network or proxy did not let the request through; worded already.
     Access(String),
+    /// The university switched this Moodle function off for apps.
+    Unavailable,
 }
 
 impl Error {
@@ -133,6 +140,7 @@ impl Error {
             Error::Cancelled => tr("Abgebrochen."),
             Error::Incomplete => tr("Die Datei kam nicht vollständig an. Versuche es erneut."),
             Error::File(m) | Error::Access(m) => m.clone(),
+            Error::Unavailable => tr("Dein Moodle erlaubt das nur im Browser."),
         }
     }
 

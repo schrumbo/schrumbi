@@ -387,6 +387,7 @@ fn chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
     let module = lib.module(a);
     let tint = t.palette(module.map_or("blue", |m| m.color.as_str()));
     let closed = e.status.is_closed();
+    let moodle = lib.is_moodle(&a.id);
     let selected = lib.is_selected(&a.id);
     let attention = lib.needs_action(a);
     let exam = a.kind == Kind::Exam;
@@ -423,7 +424,8 @@ fn chip(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
         .child(div().absolute().top(px(space::XS)).bottom(px(space::XS)).left(px(space::XS)).w(px(cal::EDGE)).rounded_full().bg(edge))
         .when(exam, |c| c.child(icon("graduation-cap", iconsize::XS, t.readable(tint))))
         .child(if e.status == Status::Skipped { title.line_through() } else { title })
-        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx));
+        .when(moodle, |c| c.child(super::widgets::moodle_mark(&a.id, t)))
+        .context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx));
     motion::flip(format!("mchip-{}", a.id), chip).into_any_element()
 }
 
@@ -451,14 +453,7 @@ fn move_to_day(id: &str, date: NaiveDate, cx: &mut App) {
         if due.date_naive() == a.due.date_naive() {
             return;
         }
-        if a.is_manual() {
-            if let Some(mut manual) = l.manual_for(&a).cloned() {
-                manual.due = due.with_timezone(&Utc);
-                l.update_manual(manual);
-            }
-        } else {
-            l.move_occurrence(&id, Some(due.with_timezone(&Utc)));
-        }
+        l.move_deadline(&id, due.with_timezone(&Utc));
     });
 }
 
@@ -696,5 +691,5 @@ pub fn deadline_card(lib: &Library, a: &Assignment, t: &Theme) -> AnyElement {
     if tracks {
         card = file_target(card, a, t);
     }
-    super::motion::flip(format!("card-{}", a.id), card.context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, cx), &menu_id, window, cx))).into_any_element()
+    super::motion::flip(format!("card-{}", a.id), card.context_menu(move |menu, window, cx| super::ai::deadline_submenu(status_menu(menu, &menu_id, window, cx), &menu_id, window, cx))).into_any_element()
 }

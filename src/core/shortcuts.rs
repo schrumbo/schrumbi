@@ -13,6 +13,8 @@ pub enum ShortcutAction {
     GoNotes,
     GoCards,
     GoMoodle,
+    GoMoodleTasks,
+    GoMoodleNews,
     GoForward,
     ShowGraph,
     ToggleExplorer,
@@ -84,6 +86,12 @@ pub enum ShortcutAction {
     InkGreen,
     InkThin,
     InkThick,
+    SubmitAssignment,
+    SaveSubmissionDraft,
+    AddSubmissionFiles,
+    PreviousAssignment,
+    NextAssignment,
+    MarkAllRead,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,10 +101,11 @@ pub enum Group {
     View,
     Documents,
     Editor,
+    Moodle,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [Group::General, Group::Navigation, Group::View, Group::Documents, Group::Editor];
+    pub const ALL: [Group; 6] = [Group::General, Group::Navigation, Group::View, Group::Documents, Group::Editor, Group::Moodle];
 
     fn is_global(self) -> bool {
         matches!(self, Group::General | Group::Navigation | Group::View)
@@ -109,6 +118,7 @@ impl Group {
             Group::View => "Darstellung",
             Group::Documents => "Dokumente & Notizen",
             Group::Editor => "Editor",
+            Group::Moodle => "Moodle",
         })
     }
 }
@@ -118,7 +128,7 @@ fn s(key: &str, command: bool, shift: bool, option: bool, control: bool) -> Shor
 }
 
 impl ShortcutAction {
-    pub const ALL: [ShortcutAction; 78] = [
+    pub const ALL: [ShortcutAction; 86] = [
         Self::GoToday,
         Self::GoGrid,
         Self::GoRecord,
@@ -126,6 +136,8 @@ impl ShortcutAction {
         Self::GoNotes,
         Self::GoCards,
         Self::GoMoodle,
+        Self::GoMoodleTasks,
+        Self::GoMoodleNews,
         Self::GoModule1,
         Self::GoModule2,
         Self::GoModule3,
@@ -197,6 +209,12 @@ impl ShortcutAction {
         Self::InkGreen,
         Self::InkThin,
         Self::InkThick,
+        Self::SubmitAssignment,
+        Self::SaveSubmissionDraft,
+        Self::AddSubmissionFiles,
+        Self::PreviousAssignment,
+        Self::NextAssignment,
+        Self::MarkAllRead,
     ];
 
     /// Storage key, matching the Swift app's raw values.
@@ -209,6 +227,14 @@ impl ShortcutAction {
             Self::GoNotes => "goNotes",
             Self::GoCards => "goCards",
             Self::GoMoodle => "goMoodle",
+            Self::GoMoodleTasks => "goMoodleTasks",
+            Self::GoMoodleNews => "goMoodleNews",
+            Self::SubmitAssignment => "submitAssignment",
+            Self::SaveSubmissionDraft => "saveSubmissionDraft",
+            Self::AddSubmissionFiles => "addSubmissionFiles",
+            Self::PreviousAssignment => "previousAssignment",
+            Self::NextAssignment => "nextAssignment",
+            Self::MarkAllRead => "markAllRead",
             Self::GoForward => "goForward",
             Self::ShowGraph => "showGraph",
             Self::ToggleExplorer => "toggleExplorer",
@@ -293,10 +319,11 @@ impl ShortcutAction {
 
     pub fn group(self) -> Group {
         match self {
-            Self::GoToday | Self::GoGrid | Self::GoRecord | Self::GoInbox | Self::GoNotes | Self::GoCards | Self::GoMoodle | Self::GoForward | Self::GoModule1 | Self::GoModule2 | Self::GoModule3 | Self::GoBack => Group::Navigation,
+            Self::GoToday | Self::GoGrid | Self::GoRecord | Self::GoInbox | Self::GoNotes | Self::GoCards | Self::GoMoodle | Self::GoMoodleTasks | Self::GoMoodleNews | Self::GoForward | Self::GoModule1 | Self::GoModule2 | Self::GoModule3 | Self::GoBack => Group::Navigation,
             Self::ShowGraph | Self::ToggleExplorer | Self::ToggleFullscreen => Group::View,
             Self::Sync | Self::DailyNote | Self::OpenInObsidian | Self::QuickOpen | Self::SearchFiles | Self::OpenOtherWorkspace | Self::NewEntry | Self::NewFile | Self::ToggleInspector | Self::ToggleAi | Self::Refresh => Group::General,
             Self::CloseTab | Self::ReopenTab | Self::NextTab | Self::PreviousTab | Self::TogglePreview | Self::SplitPreview | Self::ExportPdf | Self::FindInNote | Self::RenameNote | Self::ToggleLive | Self::MarkText | Self::RotatePagesLeft | Self::RotatePagesRight | Self::MovePagesUp | Self::MovePagesDown | Self::DeletePages | Self::InsertPdf | Self::PenTool | Self::EraserTool | Self::NoteTool | Self::ExportMarkedPdf | Self::PageList | Self::NoteOnSelection | Self::SelectTool | Self::MarkList | Self::InkBlack | Self::InkRed | Self::InkBlue | Self::InkGreen | Self::InkThin | Self::InkThick => Group::Documents,
+            Self::SubmitAssignment | Self::SaveSubmissionDraft | Self::AddSubmissionFiles | Self::PreviousAssignment | Self::NextAssignment | Self::MarkAllRead => Group::Moodle,
             _ => Group::Editor,
         }
     }
@@ -323,6 +350,14 @@ impl ShortcutAction {
             Self::GoNotes => "Notizen",
             Self::GoCards => "Karten",
             Self::GoMoodle => "Moodle",
+            Self::GoMoodleTasks => "Moodle-Abgaben",
+            Self::GoMoodleNews => "Neues aus Moodle",
+            Self::SubmitAssignment => "Abgeben",
+            Self::SaveSubmissionDraft => "Als Entwurf sichern",
+            Self::AddSubmissionFiles => "Dateien hinzufügen",
+            Self::PreviousAssignment => "Vorige Abgabe",
+            Self::NextAssignment => "Nächste Abgabe",
+            Self::MarkAllRead => "Alle gelesen",
             Self::GoForward => "Vorwärts",
             Self::ShowGraph => "Graph zeigen",
             Self::ToggleExplorer => "Dateien ein- oder ausblenden",
@@ -414,6 +449,7 @@ impl ShortcutAction {
                 Self::ToggleFullscreen => return Some(s("f11", false, false, false, false)),
                 Self::ToggleInspector => return Some(s("i", true, true, false, false)),
                 Self::JoinLines => return Some(s("j", true, false, false, false)),
+                Self::GoMoodleNews => return Some(s("y", true, true, false, false)),
                 _ => {}
             }
         }
@@ -432,6 +468,11 @@ impl ShortcutAction {
             Self::GoNotes => s("5", true, false, false, false),
             Self::GoCards => s("6", true, false, false, false),
             Self::GoMoodle => s("d", true, true, false, false),
+            Self::GoMoodleTasks => s("g", true, true, false, false),
+            Self::GoMoodleNews => s("i", true, true, false, false),
+            Self::SaveSubmissionDraft => s("e", true, false, false, false),
+            Self::AddSubmissionFiles => s("u", true, false, false, false),
+            Self::MarkAllRead => s("l", true, true, false, false),
             Self::GoForward => s("-", false, true, false, true),
             Self::ShowGraph => s("g", true, false, false, false),
             Self::ToggleExplorer => s("b", true, false, true, false),
@@ -464,10 +505,10 @@ impl ShortcutAction {
             Self::Italic => s("i", true, false, false, false),
             Self::Link => s("k", true, false, false, false),
             Self::InlineCode => s("c", true, true, false, false),
-            Self::ToggleTask => s("return", true, false, false, false),
+            Self::ToggleTask | Self::SubmitAssignment => s("return", true, false, false, false),
             Self::ToggleComment => return None,
-            Self::MoveLineUp => s("up", false, false, true, false),
-            Self::MoveLineDown => s("down", false, false, true, false),
+            Self::MoveLineUp | Self::PreviousAssignment | Self::MovePagesUp => s("up", false, false, true, false),
+            Self::MoveLineDown | Self::NextAssignment | Self::MovePagesDown => s("down", false, false, true, false),
             Self::CopyLineUp => s("up", false, true, true, false),
             Self::CopyLineDown => s("down", false, true, true, false),
             Self::DeleteLine => s("k", true, true, false, false),
@@ -485,8 +526,6 @@ impl ShortcutAction {
             Self::MarkText => s("h", false, false, false, false),
             Self::RotatePagesLeft => s("r", false, true, false, false),
             Self::RotatePagesRight => s("r", false, false, false, false),
-            Self::MovePagesUp => s("up", false, false, true, false),
-            Self::MovePagesDown => s("down", false, false, true, false),
             Self::DeletePages => s("delete", true, true, false, false),
             Self::InsertPdf => s("i", false, false, false, false),
             Self::PenTool => s("p", false, false, false, false),
@@ -620,7 +659,7 @@ impl ShortcutAction {
     }
 
     fn taken_in_editor(self, keys: &Shortcut) -> Option<String> {
-        if self.group() == Group::Editor || self.only_in_pdf() || Some(keys) == self.default_shortcut().as_ref() {
+        if matches!(self.group(), Group::Editor | Group::Moodle) || self.only_in_pdf() || Some(keys) == self.default_shortcut().as_ref() {
             return None;
         }
         let owner = prefs::with(|p| Self::ALL.into_iter().find(|a| a.group() == Group::Editor && a.shortcut_in(p).as_ref() == Some(keys)))?;
@@ -902,7 +941,7 @@ mod tests {
     fn navigation_lists_pages_modules_then_history() {
         let nav: Vec<ShortcutAction> = ShortcutAction::ALL.into_iter().filter(|a| a.group() == Group::Navigation).collect();
         use ShortcutAction::*;
-        assert_eq!(nav, vec![GoToday, GoGrid, GoRecord, GoInbox, GoNotes, GoCards, GoMoodle, GoModule1, GoModule2, GoModule3, GoBack, GoForward]);
+        assert_eq!(nav, vec![GoToday, GoGrid, GoRecord, GoInbox, GoNotes, GoCards, GoMoodle, GoMoodleTasks, GoMoodleNews, GoModule1, GoModule2, GoModule3, GoBack, GoForward]);
     }
 
     #[test]

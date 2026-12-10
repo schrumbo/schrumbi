@@ -50,7 +50,7 @@ struct Entry {
 
 fn entries(lib: &Library) -> Vec<Entry> {
     vec![
-        Entry { key: None, route: Route::Today, icon: "layout-grid", label: tr("Übersicht"), shortcut: Some(ShortcutAction::GoToday), badge: lib.action_items().len(), urgent: true },
+        Entry { key: None, route: Route::Today, icon: "layout-grid", label: tr("Übersicht"), shortcut: Some(ShortcutAction::GoToday), badge: lib.action_items().len(), urgent: !lib.calm },
         Entry { key: Some("semester"), route: Route::Grid, icon: "table", label: tr("Semester"), shortcut: Some(ShortcutAction::GoGrid), badge: 0, urgent: false },
         Entry { key: Some("record"), route: Route::Record, icon: "award", label: tr("Leistungen"), shortcut: Some(ShortcutAction::GoRecord), badge: 0, urgent: false },
         Entry { key: Some("inbox"), route: Route::Inbox, icon: "inbox", label: tr("Inbox"), shortcut: Some(ShortcutAction::GoInbox), badge: lib.inbox.len(), urgent: false },
@@ -58,7 +58,7 @@ fn entries(lib: &Library) -> Vec<Entry> {
         Entry { key: Some("cards"), route: Route::Cards, icon: "layers", label: tr("Karten"), shortcut: Some(ShortcutAction::GoCards), badge: crate::core::cards::counts("", crate::core::cards::now()).total(), urgent: false },
     ]
     .into_iter()
-    .chain(super::moodle_page::wanted(lib).then(|| Entry { key: Some("moodle"), route: Route::Moodle, icon: "cloud-download", label: tr("Moodle"), shortcut: Some(ShortcutAction::GoMoodle), badge: 0, urgent: false }))
+    .chain(super::moodle_page::wanted(lib).then(|| Entry { key: Some("moodle"), route: Route::Moodle, icon: "cloud-download", label: tr("Moodle"), shortcut: Some(ShortcutAction::GoMoodle), badge: lib.moodle_unread(), urgent: false }))
     .collect()
 }
 
@@ -204,7 +204,7 @@ pub fn render(lib: &Library, update: Option<String>, t: &Theme, cx: &App) -> Div
             .text_color(if active { t.on_fill(color) } else { t.readable(color) })
             .child(code)
             .into_any_element();
-        let count = by_module.get(m.id.as_str()).copied().filter(|n| *n > 0).map(|n| (n, t.badge_fill(t.red)));
+        let count = by_module.get(m.id.as_str()).copied().filter(|n| *n > 0).map(|n| (n, t.badge_fill(super::widgets::alarm(lib, t))));
         let links: Vec<(String, String)> = m.links.iter().filter_map(|k| k.url().map(|u| (if k.title.is_empty() { tr("Link") } else { k.title.clone() }, u.to_string()))).collect();
         let folder = lib.root.as_ref().map(|r| r.join(&m.folder));
         let (outside, inside, edit_id) = (m.id.clone(), m.id.clone(), m.id.clone());

@@ -23,6 +23,15 @@ pub fn init(cx: &mut App) {
             cx.update(|cx| match event {
                 Event::Allowed => state::reschedule_reminders(cx),
                 Event::Response { assignment_id, uploaded: true } => act(cx, |l| l.set_status(Some(Status::Uploaded), &assignment_id, true)),
+                Event::Response { assignment_id, .. } if assignment_id.starts_with(super::moodle_tasks::TASK_PREFIX) => {
+                    let task = assignment_id.trim_start_matches(super::moodle_tasks::TASK_PREFIX).parse::<i64>().unwrap_or(0);
+                    super::main_window::show(cx);
+                    if task > 0 {
+                        super::moodle_submit::show_task(task, cx);
+                    } else {
+                        super::moodle_page::open_part(super::moodle_page::Part::News, cx);
+                    }
+                }
                 Event::Response { assignment_id, uploaded: false } => {
                     act(cx, |l| l.reveal(&assignment_id));
                     super::main_window::show(cx);

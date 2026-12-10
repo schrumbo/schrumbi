@@ -27,6 +27,7 @@ use crate::core::naming::Naming;
 use crate::core::{day, schedule};
 
 const TIP_ICON: f32 = 36.;
+const RESCHEDULE_PICKER: f32 = 240.;
 
 /// Moves a single generated deadline, e.g. for a holiday or an announced extension.
 pub struct Reschedule {
@@ -40,7 +41,8 @@ impl EventEmitter<Dismissed> for Reschedule {}
 impl Reschedule {
     pub fn new(id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let date = datetime_picker(window, cx);
-        if let Some(due) = state::read(cx, |l| l.assignment(&id).map(|a| a.due)) {
+        let start = state::read(cx, |l| l.assignment(&id).map(|a| a.due).or_else(|| l.moodle_due(&id).and_then(super::moodle_submit::ts)).or_else(|| l.now.date_naive().and_hms_opt(23, 59, 0).and_then(|n| n.and_local_timezone(chrono::Local).earliest())));
+        if let Some(due) = start {
             date.update(cx, |s, cx| s.set_date_time(day::wall(due), window, cx));
         }
         let sub = cx.subscribe(&date, |_, _, _: &DatePickerEvent, cx| cx.notify());
@@ -51,34 +53,39 @@ impl Reschedule {
 impl Render for Reschedule {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::get(cx);
-        let Some(a) = state::read(cx, |l| l.assignment(&self.id).cloned()) else { return div().into_any_element() };
+        let (a, task, moodle_due, now) = state::read(cx, |l| (l.assignment(&self.id).cloned(), l.moodle_task_of(&self.id).cloned(), l.moodle_due(&self.id), l.now));
+        let Some(title) = a.as_ref().map(|a| a.title.clone()).or_else(|| task.as_ref().map(|t| t.name.clone())) else { return div().into_any_element() };
+        let moodle = moodle_due.is_some();
+        let moved = a.as_ref().is_some_and(|a| a.is_moved);
         let me = cx.entity();
         let chosen = picked(&self.date, cx);
-        let changed = chosen.is_some_and(|d| d != a.due.with_timezone(&chrono::Utc));
+        let changed = chosen.is_some_and(|d| a.as_ref().is_none_or(|a| d != a.due.with_timezone(&chrono::Utc)));
+        let late = task.as_ref().map(|t| t.cutoff).filter(|c| *c > 0 && chosen.is_some_and(|d| d.timestamp() > *c)).and_then(super::moodle_submit::ts);
         let (reset, cancel, apply, id1, id2) = (me.clone(), me.clone(), me.clone(), self.id.clone(), self.id.clone());
+        let original = moodle_due.map(|m| super::moodle_submit::ts(m).map_or_else(|| tr("Moodle: ohne Frist"), |d| trf("Moodle: %@", &[&day::due(d, now)])));
         div()
-            .w(px(400.))
             .flex()
             .flex_col()
             .gap(px(space::L))
             .p(px(space::XL))
-            .child(div().text_size(px(font::TITLE3)).font_weight(FontWeight::SEMIBOLD).child(tr("Termin verschieben")))
-            .child(div().text_color(t.secondary).child(a.title.clone()))
-            .child(div().flex().items_center().gap(px(space::S)).child(div().text_color(t.secondary).child(tr("Neuer Termin"))).child(div().flex_1().child(DatePicker::new(&self.date))))
+            .child(div().text_size(px(font::TITLE3)).font_weight(FontWeight::SEMIBOLD).child(if moodle { tr("Eigene Frist") } else { tr("Termin verschieben") }))
+            .child(div().flex().flex_col().gap(px(space::XXS)).child(div().text_color(t.secondary).child(title)).children(original.map(|o| div().text_size(px(font::CAPTION)).text_color(t.tertiary).child(o))))
+            .child(div().flex().flex_col().gap(px(space::XS)).child(div().text_size(px(font::CALLOUT)).text_color(t.secondary).child(if moodle { tr("Neue Frist") } else { tr("Neuer Termin") })).child(div().w(px(RESCHEDULE_PICKER)).child(DatePicker::new(&self.date))))
+            .children(late.map(|c| div().text_size(px(font::CAPTION)).text_color(t.orange_text).child(trf("Moodle schließt am %@.", &[&day::due(c, now)]))))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(space::S))
-                    .when(a.is_moved, |d| {
-                        d.child(Button::new("rs-reset").ghost().label(tr("Ursprünglicher Termin")).on_click(move |_, _, cx| {
+                    .when(moved, |d| {
+                        d.child(Button::new("rs-reset").ghost().label(if moodle { tr("Moodle-Frist nehmen") } else { tr("Ursprünglicher Termin") }).on_click(move |_, _, cx| {
                             act(cx, |l| l.move_occurrence(&id1, None));
                             reset.update(cx, |_, cx| cx.emit(Dismissed));
                         }))
                     })
                     .child(div().flex_1())
                     .child(Button::new("rs-cancel").label(tr("Abbrechen")).on_click(move |_, _, cx| cancel.update(cx, |_, cx| cx.emit(Dismissed))))
-                    .child(Button::new("rs-apply").primary().label(tr("Verschieben")).disabled(!changed).on_click(move |_, _, cx| {
+                    .child(Button::new("rs-apply").primary().label(if moodle { tr("Festlegen") } else { tr("Verschieben") }).disabled(!changed).on_click(move |_, _, cx| {
                         if let Some(d) = chosen {
                             act(cx, |l| l.move_occurrence(&id2, Some(d)));
                         }

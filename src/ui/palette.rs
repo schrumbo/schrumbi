@@ -83,15 +83,36 @@ fn commands(cx: &App) -> Vec<Command> {
             let closed = l.status(&a).is_closed();
             let (target, label) = if a.upload { (Status::Uploaded, tr("Hochgeladen")) } else { (Status::Done, tr("Erledigt")) };
             let toggle = id.clone();
-            add(&current, trf("%@: %@", &[&a.title, &if closed { tr("Automatisch erkennen") } else { label }]), "circle-check", None, Run::Call(Rc::new(move |cx| {
+            let moodle = l.is_moodle(&a.id);
+            let target = if moodle { Status::Done } else { target };
+            let label = if moodle { tr("Erledigt") } else { label };
+            add(&current, trf("%@: %@", &[&a.title, &if closed { tr("Wieder offen") } else { label }]), "circle-check", None, Run::Call(Rc::new(move |cx| {
                 let status = if closed { None } else { Some(target) };
                 act(cx, |l| l.set_status(status, &toggle, true));
             })));
-            if !a.is_manual() {
+            if !closed {
+                let skip = id.clone();
+                add(&current, trf("%@: %@", &[&a.title, &tr("Entfällt – nicht mehr warnen")]), "circle-minus", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.set_status(Some(Status::Skipped), &skip, true)))));
+            }
+            if moodle || !a.is_manual() {
                 let move_id = id.clone();
-                add(&current, trf("%@: %@", &[&a.title, &tr("Termin verschieben…")]), "calendar-clock", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.reschedule_id = Some(move_id.clone())))));
+                add(&current, trf("%@: %@", &[&a.title, &if moodle { tr("Eigene Frist…") } else { tr("Termin verschieben…") }]), "calendar-clock", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.reschedule_id = Some(move_id.clone())))));
+            }
+            if let Some(course) = l.moodle_task(&a.id).map(|t| t.course) {
+                use crate::core::model::CoursePlan;
+                let name = l.module(&a).map(|m| m.name.clone()).unwrap_or_default();
+                let now = l.course_plan(course);
+                for (plan, word) in [(None, tr("Einplanen")), (Some(CoursePlan::Hint), tr("Nur als Hinweis")), (Some(CoursePlan::Off), tr("Nicht einplanen"))] {
+                    if plan == now {
+                        continue;
+                    }
+                    let name = name.clone();
+                    add(&current, trf("Fristen aus „%@“: %@", &[&name, &word]), "calendar-check", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.set_course_plan(course, &name, plan)))));
+                }
             }
         }
+        let warnings = crate::core::prefs::with(|p| p.deadline_warnings);
+        add(&general, if warnings { tr("Fristen ruhig anzeigen (Warnfarben aus)") } else { tr("Überfällige Fristen wieder rot warnen") }, if warnings { "bell-off" } else { "circle-alert" }, None, Run::Call(Rc::new(move |cx| super::settings::set_deadline_warnings(!warnings, cx))));
         if let Some(path) = l.active_document.clone().filter(|p| l.buffers.get(p).is_some_and(|b| b.conflict.is_some())) {
             let group = tr("Notiz außerhalb geändert");
             let (compare, reload, keep) = (path.clone(), path.clone(), path);
@@ -131,6 +152,22 @@ fn commands(cx: &App) -> Vec<Command> {
             add(&moodle, tr("Neue Moodle-Dateien in die Inbox laden"), "inbox", None, on_page(|p, cx| p.set_place(false, cx)));
             add(&moodle, tr("Neue Moodle-Dateien gleich in die Ordner der Module laden"), "folder-input", None, on_page(|p, cx| p.set_place(true, cx)));
             add(&moodle, tr("Bei Moodle abmelden"), "log-out", None, on_page(super::moodle_page::MoodlePage::sign_out));
+            if super::moodle_tasks::enabled() {
+                add(&moodle, S::GoMoodleTasks.label(), "file-up", keys(S::GoMoodleTasks), Run::Action(Box::new(app::GoMoodleTasks)));
+                add(&moodle, S::GoMoodleNews.label(), "inbox", keys(S::GoMoodleNews), Run::Action(Box::new(app::GoMoodleNews)));
+                add(&moodle, trf("%@: %@", &[&tr("Neues aus Moodle"), &S::MarkAllRead.label()]), "check-check", keys(S::MarkAllRead), Run::Action(Box::new(app::MarkAllRead)));
+                if super::moodle_page::part_is(super::moodle_page::Part::Tasks, cx) {
+                    add(&moodle, S::SubmitAssignment.label(), "file-up", keys(S::SubmitAssignment), Run::Call(Rc::new(|cx| super::moodle_submit::with_view(cx, super::moodle_submit::SubmitView::ask_submit))));
+                    add(&moodle, S::SaveSubmissionDraft.label(), "save", keys(S::SaveSubmissionDraft), Run::Call(Rc::new(|cx| super::moodle_submit::with_view(cx, |v, _, cx| v.save_draft(cx)))));
+                    add(&moodle, S::AddSubmissionFiles.label(), "plus", keys(S::AddSubmissionFiles), Run::Call(Rc::new(|cx| super::moodle_submit::with_view(cx, |v, _, cx| v.choose(cx)))));
+                }
+                add(&moodle, tr("Moodle-Abgaben ausschalten"), "file-x", None, Run::Call(Rc::new(|cx| super::moodle_tasks::set_enabled(false, cx))));
+            } else {
+                add(&moodle, tr("Moodle-Abgaben einschalten"), "file-up", None, Run::Call(Rc::new(|cx| {
+                    super::moodle_tasks::set_enabled(true, cx);
+                    super::moodle_page::open_part(super::moodle_page::Part::Tasks, cx);
+                })));
+            }
         }
         add(&cards, tr("Neue Karte…"), "plus", None, Run::InWindow(super::cards_page::new_card));
         add(&cards, tr("Karten lernen"), "graduation-cap", None, Run::Call(Rc::new(|cx| {
@@ -266,7 +303,15 @@ fn commands(cx: &App) -> Vec<Command> {
         add(&file, tr("Nach Muster benennen…"), "wand-sparkles", None, Run::WindowCall(Rc::new(move |window, cx| super::convention_rename::open(doc.clone(), window, cx))));
     }
     if let Some(target) = state::read(cx, app::rename_target) {
-        add(&file, tr("Umbenennen…"), "pencil", keys(S::RenameNote), Run::Call(Rc::new(move |cx| app::rename_file(target.clone(), cx))));
+        let renamed = target.clone();
+        add(&file, tr("Umbenennen…"), "pencil", keys(S::RenameNote), Run::Call(Rc::new(move |cx| app::rename_file(renamed.clone(), cx))));
+        let (choices, now) = state::read(cx, |l| (if l.inside(&target) { l.link_choices(&target) } else { Vec::new() }, l.now));
+        for (a, on) in choices {
+            let what = format!("{} · {}", crate::core::library::deadline_label(&a), crate::core::day::countdown(a.due, now));
+            let label = if on { trf("Zuordnung entfernen: %@", &[&what]) } else { trf("Zu Abgabe zuordnen: %@", &[&what]) };
+            let (path, id) = (target.clone(), a.id.clone());
+            add(&file, label, "link", None, Run::Call(Rc::new(move |cx| act(cx, |l| l.toggle_link(&path, &id)))));
+        }
     }
     if in_document && state::read(cx, |l| l.split_document.is_some()) {
         add(&view, tr("Geteilte Ansicht schließen"), "columns-2", None, Run::Call(Rc::new(|cx| act(cx, |l| l.set_split(None)))));

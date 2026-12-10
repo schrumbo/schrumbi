@@ -36,6 +36,8 @@ All shortcuts as they are currently set. You can change them in {key:OpenSetting
 | {ui:Notizen} | {key:goNotes} |
 | {ui:Karten} | {key:goCards} |
 | {ui:Moodle} | {key:goMoodle} |
+| {ui:Moodle-Abgaben} | {key:goMoodleTasks} |
+| {ui:Neues aus Moodle} | {key:goMoodleNews} |
 | First, second, third module | {key:goModule1}, {key:goModule2}, {key:goModule3} |
 | {ui:Zurück} | {key:goBack} |
 | {ui:Vorwärts} | {key:goForward} |
@@ -85,6 +87,19 @@ All shortcuts as they are currently set. You can change them in {key:OpenSetting
 | {ui:Strichstärke: Dünn} | {key:inkThin} |
 | {ui:Strichstärke: Dick} | {key:inkThick} |
 | {ui:Mit Markierungen exportieren} | {key:exportMarkedPdf} |
+
+## Moodle
+
+| Command | Shortcut |
+|---|---|
+| {ui:Abgeben} | {key:submitAssignment} |
+| {ui:Als Entwurf sichern} | {key:saveSubmissionDraft} |
+| {ui:Dateien hinzufügen} | {key:addSubmissionFiles} |
+| {ui:Vorige Abgabe} | {key:previousAssignment} |
+| {ui:Nächste Abgabe} | {key:nextAssignment} |
+| {ui:Alle gelesen} | {key:markAllRead} |
+
+They work on the Moodle page once {ui:Abgaben aus Moodle} is on.
 
 ## Editor
 
