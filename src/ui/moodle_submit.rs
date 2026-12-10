@@ -1304,7 +1304,7 @@ impl SubmitView {
         match phase {
             Phase::Graded => {
                 body = body.child(self.feedback(&task, status.as_ref(), module.as_ref(), t, cx));
-                body = body.child(self.files_done(&task, status.as_ref(), t, cx));
+                body = body.child(self.files_done(status.as_ref(), t, cx));
             }
             Phase::Submitted if !editable => {
                 let at = status.as_ref().map_or(0, |s| s.modified);
@@ -1313,7 +1313,7 @@ impl SubmitView {
                 if waiting > 0 {
                     block = block.child(caption(trf("Moodle wartet noch auf %@ aus deiner Gruppe.", &[&waiting.to_string()]), t));
                 }
-                body = body.child(block).child(self.files_done(&task, status.as_ref(), t, cx));
+                body = body.child(block).child(self.files_done(status.as_ref(), t, cx));
                 if status.as_ref().is_some_and(|s| s.can_edit) && !snapshot.lacks("mod_assign_save_submission") {
                     body = body.child(div().child(Button::new("abgabe-change").small().label(tr("Abgabe ändern")).on_click(cx.listener(move |v, _, _, cx| {
                         v.editing.insert(id);
@@ -1329,7 +1329,7 @@ impl SubmitView {
                 let text = if cutoff > 0 { trf("Die Abgabe ist seit %@ geschlossen.", &[&when(cutoff)]) } else { tr("Die Abgabe ist geschlossen.") };
                 body = body.child(div().flex().flex_col().gap(px(space::S)).child(section_title(tr("Geschlossen"))).child(caption(text, t)).children(browser.map(|u| div().child(Button::new("abgabe-closed-browser").small().label(tr("In Moodle öffnen")).on_click(move |_, _, _| crate::core::library::open_path(&u))))));
                 if status.as_ref().is_some_and(|s| !s.files.is_empty()) {
-                    body = body.child(self.files_done(&task, status.as_ref(), t, cx));
+                    body = body.child(self.files_done(status.as_ref(), t, cx));
                 }
             }
             Phase::NotYet => {
@@ -1650,7 +1650,7 @@ impl SubmitView {
         .into_any_element()
     }
 
-    fn files_done(&self, task: &Task, status: Option<&assign::Status>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn files_done(&self, status: Option<&assign::Status>, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let mut col = div().flex().flex_col().gap(px(space::XS));
         let Some(s) = status else { return col.into_any_element() };
         if !s.files.is_empty() {
