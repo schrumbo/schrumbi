@@ -395,7 +395,7 @@ impl Render for DraggedPages {
         let height = pages::DRAG_THUMB;
         let width = (w / h.max(1.) * height).clamp(height * 0.5, height * 1.6);
         let badge = div().absolute().bottom(px(-space::XS)).right(px(-space::XS)).px(px(space::XS)).py(px(space::XXS)).rounded(px(radius::FULL)).bg(t.accent).text_color(white()).text_size(px(font::CAPTION)).font_features(tabular()).font_weight(FontWeight::SEMIBOLD).shadow_sm().child(label);
-        let picture = div().relative().w(px(width)).h(px(height)).rounded(px(radius::SMALL)).bg(white()).shadow_md().overflow_hidden().children(self.image.clone().map(|i| img(i).size_full()));
+        let picture = div().relative().w(px(width)).h(px(height)).rounded(px(radius::SMALL)).bg(white()).shadow_md().overflow_hidden().children(self.image.clone().map(|i| img(i).size_full().rounded(px(radius::SMALL))));
         let stack = div().relative().w(px(width)).h(px(height)).when(self.pages.len() > 1, |d| d.child(div().absolute().top(px(-space::XXS)).left(px(space::XXS)).w(px(width)).h(px(height)).rounded(px(radius::SMALL)).bg(t.material).shadow_sm())).child(picture).child(badge);
         div().ml(self.grab.x + px(space::S)).mt(self.grab.y - px(height / 2.)).child(stack)
     }

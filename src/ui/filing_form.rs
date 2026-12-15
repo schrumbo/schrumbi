@@ -879,8 +879,8 @@ impl Render for FilingForm {
 
         let preview_path = path.clone();
         let thumb: AnyElement = match &self.thumbnail {
-            Some(i) => img(i.clone()).size_full().object_fit(ObjectFit::Contain).into_any_element(),
-            None if ["png", "jpg", "jpeg", "gif", "webp"].contains(&extension(&name_of(&path)).to_lowercase().as_str()) => img(path.clone()).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+            Some(i) => img(i.clone()).size_full().rounded(px(radius::CONTROL - 1.)).object_fit(ObjectFit::Contain).into_any_element(),
+            None if ["png", "jpg", "jpeg", "gif", "webp"].contains(&extension(&name_of(&path)).to_lowercase().as_str()) => img(path.clone()).size_full().rounded(px(radius::CONTROL - 1.)).object_fit(ObjectFit::Cover).into_any_element(),
             None => file_icon(&path, iconsize::HERO).into_any_element(),
         };
         if !self.details {

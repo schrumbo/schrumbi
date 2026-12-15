@@ -274,7 +274,7 @@ impl RenderOnce for QueryBlock {
             .detach();
             Ok(Vec::new())
         });
-        let head = div().px(px(space::M)).py(px(space::XS)).flex().items_center().gap(px(space::XS)).bg(t.secondary_bg).text_size(px(font::CAPTION)).text_color(t.secondary).child(icon("search", iconsize::XS, t.tertiary)).child(div().truncate().child(self.query.clone()));
+        let head = div().px(px(space::M)).py(px(space::XS)).flex().items_center().gap(px(space::XS)).rounded_t(px(radius::CARD - 1.)).bg(t.secondary_bg).text_size(px(font::CAPTION)).text_color(t.secondary).child(icon("search", iconsize::XS, t.tertiary)).child(div().truncate().child(self.query.clone()));
         let body: AnyElement = match result {
             Err(e) => div().p(px(space::S)).child(caption(e, &t)).into_any_element(),
             Ok(files) if files.is_empty() => div().p(px(space::M)).child(caption(tr("Keine Treffer"), &t)).into_any_element(),
@@ -357,12 +357,13 @@ impl RenderOnce for BaseBlock {
                 div().p(px(space::M)).child(caption(tr("Keine Notizen passen zu diesem Filter"), &t)).into_any_element()
             }
             Ok((columns, rows)) => {
-                let head = div().flex().bg(t.secondary_bg).font_weight(FontWeight::SEMIBOLD).text_size(px(font::CALLOUT)).children(columns.iter().map(|c| div().flex_1().min_w_0().truncate().px(px(space::S)).py(px(space::XS)).child(c.clone())));
+                let head = div().flex().rounded_t(px(radius::CARD - 1.)).bg(t.secondary_bg).font_weight(FontWeight::SEMIBOLD).text_size(px(font::CALLOUT)).children(columns.iter().map(|c| div().flex_1().min_w_0().truncate().px(px(space::S)).py(px(space::XS)).child(c.clone())));
+                let last = rows.len().min(100).saturating_sub(1);
                 let lines = rows.iter().take(100).enumerate().map(|(i, row)| {
                     let open = row.path.clone();
                     let hover = t.ink.opacity(0.05);
                     let sample = self.sample;
-                    div().id(("base-row", (self.id as usize) * 1000 + i)).flex().border_t_1().border_color(t.separator).when(!sample, |d| d.cursor_pointer().soft(hover, 0.)).on_click(move |_, _, cx| if !sample { act(cx, |l| l.open_file(&open)) }).children(row.cells.iter().map(|(_, v)| div().flex_1().min_w_0().truncate().px(px(space::S)).py(px(space::XS)).text_size(px(font::CALLOUT)).child(v.display())))
+                    div().id(("base-row", (self.id as usize) * 1000 + i)).flex().border_t_1().border_color(t.separator).when(!sample, |d| d.cursor_pointer().soft_clipped(hover, 0., if i == last { radius::CARD - 1. } else { 0. })).on_click(move |_, _, cx| if !sample { act(cx, |l| l.open_file(&open)) }).children(row.cells.iter().map(|(_, v)| div().flex_1().min_w_0().truncate().px(px(space::S)).py(px(space::XS)).text_size(px(font::CALLOUT)).child(v.display())))
                 });
                 div().max_h(px(400.)).overflow_y_scrollbar().id(("base-scroll", self.id)).child(head).children(lines).into_any_element()
             }
@@ -425,7 +426,7 @@ pub fn canvas_file(path: PathBuf, id: u64, t: &Theme) -> AnyElement {
             div()
                 .id(("canvas-embed", id))
                 .when(!sample, |d| d.cursor_pointer().on_click(move |_, _, cx| act(cx, |l| l.open_file(&open))))
-                .child(div().px(px(space::M)).py(px(space::XS)).bg(t.secondary_bg).text_size(px(font::CAPTION)).text_color(t.secondary).child(name))
+                .child(div().px(px(space::M)).py(px(space::XS)).rounded_t(px(radius::CARD - 1.)).bg(t.secondary_bg).text_size(px(font::CAPTION)).text_color(t.secondary).child(name))
                 .child(div().p(px(space::M)).flex().justify_center().child(div().relative().w(px(width * scale)).h(px(height * scale)).children(doc.nodes.iter().map(|n| {
                     div().absolute().left(px((n.x - x0) as f32 * scale)).top(px((n.y - y0) as f32 * scale)).w(px(n.width as f32 * scale)).h(px(n.height as f32 * scale)).rounded(px(radius::SMALL)).bg(tint).border_1().border_color(border)
                 })))),
@@ -485,8 +486,8 @@ impl RenderOnce for PdfEmbed {
                 });
                 act(cx, |l| l.open_file(&at));
             })
-            .child(div().px(px(space::M)).py(px(space::XS)).flex().items_center().gap(px(space::S)).bg(t.secondary_bg).text_size(px(font::CAPTION)).text_color(t.secondary).child(file_icon(&self.path, iconsize::S)).child(div().flex_1().truncate().child(name)).child(div().font_features(tabular()).child(trf("Seite %@", &[&page.to_string()]))))
-            .child(div().h(px(self.height)).flex().items_center().justify_center().bg(t.secondary_bg).child(match image {
+            .child(div().px(px(space::M)).py(px(space::XS)).flex().items_center().gap(px(space::S)).rounded_t(px(radius::CARD - 1.)).bg(t.secondary_bg).text_size(px(font::CAPTION)).text_color(t.secondary).child(file_icon(&self.path, iconsize::S)).child(div().flex_1().truncate().child(name)).child(div().font_features(tabular()).child(trf("Seite %@", &[&page.to_string()]))))
+            .child(div().h(px(self.height)).flex().items_center().justify_center().rounded_b(px(radius::CARD - 1.)).bg(t.secondary_bg).child(match image {
                 Some(i) => img(i).h_full().object_fit(ObjectFit::Contain).into_any_element(),
                 None => loading(iconsize::M, t.tertiary).into_any_element(),
             }))

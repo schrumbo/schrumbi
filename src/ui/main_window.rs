@@ -660,21 +660,26 @@ impl Render for MainWindow {
         let broken = l.config_broken;
         let config_path = l.config_path();
 
+        let below = if super::chrome::CUSTOM { 0. } else { control::BAR };
+        let bar_left = if super::chrome::CUSTOM { left } else { 0. };
+        let bar = self.toolbar(l, bar_left, page_width + reserved, width - bar_left - crumb::BORDER, search_open, window, &t);
+        let (bar_over, bar_beside) = if super::chrome::CUSTOM { (None, Some(bar)) } else { (Some(bar), None) };
         let mut root = base
-            .child(div().absolute().top_0().left_0().bottom_0().w(px(left)).bg(t.sidebar))
+            .child(div().absolute().top(px(below)).left_0().bottom_0().w(px(left)).bg(t.sidebar))
             .child(
                 div()
                     .absolute()
-                    .top(px(sidebar::BAND))
+                    .top(px(below))
                     .left_0()
                     .bottom_0()
                     .w(px(left))
                     .child(sidebar::render(l, update, &t, cx)),
             )
+            .children(bar_over.map(|b| div().absolute().top_0().left_0().right_0().child(b)))
             .child(
                 div()
                     .absolute()
-                    .top_0()
+                    .top(px(below))
                     .bottom_0()
                     .left(px(left))
                     .right_0()
@@ -682,7 +687,7 @@ impl Render for MainWindow {
                     .border_color(t.separator)
                     .flex()
                     .flex_col()
-                    .child(self.toolbar(l, left, page_width + reserved, width - left - crumb::BORDER, search_open, window, &t))
+                    .children(bar_beside)
                     .child(div().id("page-area").flex_1().min_h_0().mr(px(reserved))
                         .when(floating && column, |d| d.on_mouse_down(MouseButton::Left, |_, _, cx| super::ai::close_panel(cx)))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| {

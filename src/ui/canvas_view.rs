@@ -805,6 +805,7 @@ impl CanvasView {
 
     fn node_content(&self, node: &Node, zoom: f32, t: &Theme, cx: &mut App) -> AnyElement {
         let size = font::BODY * zoom;
+        let inner = (radius::CARD * zoom - 1.).max(0.);
         let title = |s: String| div().p(px(pad(space::S, zoom))).size_full().overflow_hidden().text_size(px(size)).font_weight(FontWeight::SEMIBOLD).truncate().child(s);
         if zoom < 0.3 {
             let name = match &node.kind {
@@ -826,7 +827,7 @@ impl CanvasView {
                     Some("repeat") => ObjectFit::None,
                     _ => ObjectFit::Cover,
                 };
-                img(full).size_full().object_fit(fit).opacity(0.5).into_any_element()
+                img(full).size_full().rounded(px(inner)).object_fit(fit).opacity(0.5).into_any_element()
             }
             NodeKind::Group { .. } => div().into_any_element(),
             NodeKind::File { path, subpath } => {
@@ -834,13 +835,13 @@ impl CanvasView {
                 let name = Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
                 let image = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"].contains(&Path::new(path).extension().unwrap_or_default().to_string_lossy().to_lowercase().as_str());
                 if image {
-                    return img(full).size_full().object_fit(ObjectFit::Contain).into_any_element();
+                    return img(full).size_full().rounded(px(inner)).object_fit(ObjectFit::Contain).into_any_element();
                 }
                 let is_pdf = Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
                 let page = subpath.as_deref().and_then(|s| s.strip_prefix("#page=")).and_then(|p| p.parse().ok()).unwrap_or(1);
                 let body = if is_pdf {
                     match super::embeds::pdf_page(&full, page, cx) {
-                        Some(image) => img(image).size_full().object_fit(ObjectFit::Contain).into_any_element(),
+                        Some(image) => img(image).size_full().rounded_b(px(inner)).object_fit(ObjectFit::Contain).into_any_element(),
                         None => div().p(px(space::S * zoom)).child(file_icon(&full, 28. * zoom)).into_any_element(),
                     }
                 } else if crate::core::markdown::is_markdown(&full) {
@@ -862,7 +863,7 @@ impl CanvasView {
                 } else {
                     div().p(px(space::S * zoom)).child(file_icon(&full, 28. * zoom)).into_any_element()
                 };
-                div().size_full().flex().flex_col().child(div().flex_none().px(px(pad(space::S, zoom))).py(px(space::XS * zoom)).bg(t.secondary_bg).text_size(px(font::CAPTION * zoom)).text_color(t.secondary).truncate().child(name)).child(div().flex_1().min_h_0().overflow_hidden().child(body)).into_any_element()
+                div().size_full().flex().flex_col().child(div().flex_none().px(px(pad(space::S, zoom))).py(px(space::XS * zoom)).rounded_t(px(inner)).bg(t.secondary_bg).text_size(px(font::CAPTION * zoom)).text_color(t.secondary).truncate().child(name)).child(div().flex_1().min_h_0().overflow_hidden().child(body)).into_any_element()
             }
         }
     }

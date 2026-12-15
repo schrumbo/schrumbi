@@ -433,7 +433,7 @@ thread_local! {
 }
 
 /// The row or heading with this label, marked and brought into view while a jump leads to it.
-fn jump_target(label: &str, content: Div, t: &Theme) -> Div {
+fn jump_target(label: &str, content: Div, corner: f32, t: &Theme) -> Div {
     let hit = JUMP.with(|j| j.borrow().as_ref().filter(|j| j.label == label).map(|j| (j.handle.clone(), !j.scrolled)));
     let Some((handle, scroll)) = hit else { return content };
     if scroll {
@@ -443,7 +443,7 @@ fn jump_target(label: &str, content: Div, t: &Theme) -> Div {
             }
         });
     }
-    content.relative().bg(t.accent.opacity(0.14)).rounded(px(radius::INNER)).when(scroll, |d| {
+    content.relative().bg(t.accent.opacity(0.14)).rounded(px(corner)).when(scroll, |d| {
         d.child(
             canvas(
                 move |bounds, window, _| {
@@ -488,7 +488,7 @@ fn section(title: Option<String>, footer: Option<String>, rows: Vec<AnyElement>,
         .gap(px(space::S))
         .when_some(title, |d, s| {
             let key = s.clone();
-            d.child(jump_target(&key, div().px(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(t.secondary).child(s), t))
+            d.child(jump_target(&key, div().px(px(space::XS)).text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(t.secondary).child(s), radius::INNER, t))
         })
         .child(g)
         .when_some(footer, |d, f| d.child(div().px(px(space::XS)).text_size(px(font::CAPTION)).text_color(t.secondary).child(f)))
@@ -530,7 +530,7 @@ fn apple_calendar_row(t: &Theme) -> AnyElement {
 fn row(label: impl Into<SharedString>, control: impl IntoElement, t: &Theme) -> AnyElement {
     let label: SharedString = label.into();
     let key = label.to_string();
-    jump_target(&key, div().flex().items_center().gap(px(space::M)).px(px(space::L)).min_h(px(control::ROW)).py(px(space::S)).child(div().flex_1().min_w_0().text_color(t.primary).child(label)).child(div().flex_none().max_w(px(control::ROW_CONTROL)).child(control)), t).into_any_element()
+    jump_target(&key, div().flex().items_center().gap(px(space::M)).px(px(space::L)).min_h(px(control::ROW)).py(px(space::S)).child(div().flex_1().min_w_0().text_color(t.primary).child(label)).child(div().flex_none().max_w(px(control::ROW_CONTROL)).child(control)), radius::CARD - 1., t).into_any_element()
 }
 
 /// A pop-up button like SwiftUI's menu-style `Picker`.
@@ -566,7 +566,7 @@ fn picker(id: impl Into<ElementId>, label: String, build: impl Fn(PopupMenu) -> 
 fn detail_row(label: impl Into<SharedString>, detail: String, control: impl IntoElement, t: &Theme) -> AnyElement {
     let label: SharedString = label.into();
     let key = label.to_string();
-    jump_target(&key, div().flex().items_center().gap(px(space::M)).px(px(space::L)).min_h(px(control::ROW)).py(px(space::S)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(space::XXS)).child(div().text_color(t.primary).child(label)).child(caption(detail, t))).child(div().flex_none().child(control)), t).into_any_element()
+    jump_target(&key, div().flex().items_center().gap(px(space::M)).px(px(space::L)).min_h(px(control::ROW)).py(px(space::S)).child(div().flex_1().min_w_0().flex().flex_col().gap(px(space::XXS)).child(div().text_color(t.primary).child(label)).child(caption(detail, t))).child(div().flex_none().child(control)), radius::CARD - 1., t).into_any_element()
 }
 
 fn naming_switch(id: &'static str, c: &StudyConfig) -> Switch {
@@ -583,7 +583,7 @@ pub(crate) fn naming_detail(on: bool) -> String {
 fn sub_row(label: impl Into<SharedString>, control: impl IntoElement, t: &Theme) -> AnyElement {
     let label: SharedString = label.into();
     let key = label.to_string();
-    jump_target(&key, div().flex().items_center().gap(px(space::M)).pl(px(space::L + space::XL)).pr(px(space::L)).min_h(px(control::ROW)).py(px(space::S)).child(div().flex_1().min_w_0().text_color(t.primary).child(label)).child(div().flex_none().max_w(px(control::ROW_CONTROL)).child(control)), t).into_any_element()
+    jump_target(&key, div().flex().items_center().gap(px(space::M)).pl(px(space::L + space::XL)).pr(px(space::L)).min_h(px(control::ROW)).py(px(space::S)).child(div().flex_1().min_w_0().text_color(t.primary).child(label)).child(div().flex_none().max_w(px(control::ROW_CONTROL)).child(control)), radius::CARD - 1., t).into_any_element()
 }
 
 fn filing_sections(c: &StudyConfig, extra: Vec<AnyElement>, submissions: AnyElement, t: &Theme) -> (Div, Div) {
@@ -2706,7 +2706,8 @@ impl Settings {
             }
             shown = true;
             let mut rows: Vec<AnyElement> = Vec::new();
-            for a in actions {
+            let last = actions.len().saturating_sub(1);
+            for (index, a) in actions.into_iter().enumerate() {
                 let mut clashes: Vec<String> = all_clashes.get(&a).map(|c| c.iter().map(|o| o.named(&modules)).collect()).unwrap_or_default();
                 clashes.extend(a.fixed_conflicts());
                 let recording = self.recording == Some(a);
@@ -2806,7 +2807,7 @@ impl Settings {
                                 .pl(px(space::L))
                                 .pr(px(space::S))
                                 .cursor_pointer()
-                                .soft(hover, radius::SMALL)
+                                .soft_clipped(hover, if index == 0 { radius::CARD - 1. } else { radius::SMALL }, if index == last { radius::CARD - 1. } else { radius::SMALL })
                                 .on_click(cx.listener(move |s, _, window, cx| s.start_recording(a, false, window, cx)))
                                 .child(div().min_w_0().truncate().when(dimmed, |d| d.text_color(t.secondary)).child(a.named(&modules)))
                                 .children(clash),

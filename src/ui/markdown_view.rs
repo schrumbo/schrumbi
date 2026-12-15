@@ -1895,7 +1895,7 @@ impl RenderOnce for Table {
                 });
             }).children(row.into_iter().enumerate().map(|(c, element)| column(c, element)).collect::<Vec<_>>())
         });
-        let head = if with_head { rows.next().map(|d| d.bg(self.head_bg)) } else { None };
+        let head = if with_head { rows.next().map(|d| d.bg(self.head_bg).when(top, |d| d.rounded_t(px(radius::CONTROL - TABLE_RULE)))) } else { None };
         let outline = TABLE_RULE * 2.;
         let corner = px(radius::CONTROL);
         let frame = div()
@@ -2138,7 +2138,8 @@ fn embed_note(path: PathBuf, target: &links::LinkTarget, cx: &Ctx) -> AnyElement
                 .items_center()
                 .gap(px(space::XS))
                 .bg(t.secondary_bg)
-                .when(!sample, |d| d.cursor_pointer().soft(t.ink.opacity(0.04), 0.))
+                .rounded_t(px(radius::CONTROL - 1.))
+                .when(!sample, |d| d.cursor_pointer().soft_clipped(t.ink.opacity(0.04), radius::CONTROL - 1., 0.))
                 .text_size(px(font::CAPTION))
                 .text_color(t.secondary)
                 .on_click(move |_, _, cx| if !super::help::is_sample(&open) { super::state::act(cx, |l| l.open_file(&open)) })

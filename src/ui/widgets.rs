@@ -518,9 +518,9 @@ fn file_row_shaped(id: impl Into<ElementId>, path: &Path, name: impl Into<Shared
         .child(div().flex_1().min_w_0().truncate().child(name))
 }
 
-pub fn row_button(id: impl Into<ElementId>, t: &Theme) -> Stateful<Div> {
+pub fn row_button(id: impl Into<ElementId>, top: f32, bottom: f32, t: &Theme) -> Stateful<Div> {
     let hover = t.ink.opacity(0.06);
-    div().id(id).w_full().cursor_pointer().key_nav().soft(hover, 0.)
+    div().id(id).w_full().cursor_pointer().key_nav().soft_clipped(hover, top, bottom)
 }
 
 /// Compact text button styled like `.borderless` / `.link` buttons.

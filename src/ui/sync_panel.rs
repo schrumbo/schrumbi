@@ -103,13 +103,13 @@ pub fn last_sync_text(cx: &App) -> String {
 }
 
 /// The popover anchored on the row, opened by an invisible button over it.
-pub fn overlay(help: String, cx: &App) -> impl IntoElement + use<> {
+pub fn overlay(cx: &App) -> impl IntoElement + use<> {
     let _ = cx;
     Popover::new("sync-popover")
         .anchor(Anchor::BottomLeft)
         .p_0()
         .trigger_style(StyleRefinement::default().w_full())
-        .trigger(Button::new("sync-trigger").ghost().w_full().h(px(44.)).tooltip(help))
+        .trigger(Button::new("sync-trigger").ghost().rounded(px(0.)).w_full().h(px(44.)))
         .content(|_, window, cx| panel_view(window, cx))
 }
 
@@ -600,7 +600,8 @@ impl SyncSetup {
             .when(!f.has_repo && f.outer_root.is_none(), |d| d.child(div().text_color(t.secondary).child(tr("Hier beginnt ein neuer Verlauf. Deine Dateien bleiben, wie sie sind."))))
     }
 
-    fn option_row(id: &'static str, on: bool, title: String, detail: String, t: &Theme, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
+    #[allow(clippy::too_many_arguments)]
+    fn option_row(id: &'static str, on: bool, title: String, detail: String, (top, bottom): (f32, f32), t: &Theme, click: impl Fn(&mut Self, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Stateful<Div> {
         let hover = t.ink.opacity(0.05);
         div()
             .id(id)
@@ -611,7 +612,7 @@ impl SyncSetup {
             .gap(px(space::M))
             .cursor_pointer()
             .key_nav()
-            .soft(hover, 0.)
+            .soft_clipped(hover, top, bottom)
             .child(div().size(px(iconsize::M)).flex_none().rounded(px(radius::SMALL)).border_1().border_color(if on { t.accent } else { t.separator }).when(on, |d| d.bg(t.accent)).flex().items_center().justify_center().when(on, |d| d.child(icon("check", iconsize::XS, t.on_accent))))
             .child(div().flex_1().min_w_0().child(title))
             .child(caption(detail, t).flex_none())
@@ -625,18 +626,25 @@ impl SyncSetup {
         let Some(f) = &self.found else { return div() };
         let mut list = grouped(t);
         let mut any = false;
+        let total = usize::from(!f.missing_ignores.is_empty()) + usize::from(f.tracked_backups > 0) + f.nested.len();
+        let inner = radius::CARD - 1.;
+        let mut placed = 0;
+        let mut corners = || {
+            placed += 1;
+            (if placed == 1 { inner } else { 0. }, if placed == total { inner } else { 0. })
+        };
         if !f.missing_ignores.is_empty() {
             any = true;
-            list = list.child(Self::option_row("su-ignore", self.use_ignore, tr(".gitignore ergänzen"), trf("%@ Zeilen", &[&f.missing_ignores.len().to_string()]), t, |s, _| s.use_ignore = !s.use_ignore, cx));
+            list = list.child(Self::option_row("su-ignore", self.use_ignore, tr(".gitignore ergänzen"), trf("%@ Zeilen", &[&f.missing_ignores.len().to_string()]), corners(), t, |s, _| s.use_ignore = !s.use_ignore, cx));
         }
         if f.tracked_backups > 0 {
             any = true;
             let title = if f.tracked_backups == 1 { tr("1 Sicherung aus dem Verlauf nehmen") } else { trf("%@ Sicherungen aus dem Verlauf nehmen", &[&f.tracked_backups.to_string()]) };
-            list = list.child(Self::option_row("su-untrack", self.use_untrack, title, tr("bleiben auf der Platte"), t, |s, _| s.use_untrack = !s.use_untrack, cx));
+            list = list.child(Self::option_row("su-untrack", self.use_untrack, title, tr("bleiben auf der Platte"), corners(), t, |s, _| s.use_untrack = !s.use_untrack, cx));
         }
         for folder in &f.nested {
             any = true;
-            list = list.child(Self::option_row("su-nested", self.use_nested, trf("%@ ausschließen", &[folder]), tr("eigenes Repository"), t, |s, _| s.use_nested = !s.use_nested, cx));
+            list = list.child(Self::option_row("su-nested", self.use_nested, trf("%@ ausschließen", &[folder]), tr("eigenes Repository"), corners(), t, |s, _| s.use_nested = !s.use_nested, cx));
         }
         div().flex().flex_col().gap(px(space::M)).child(div().text_color(t.secondary).child(if any { tr("Das macht Schrumbi. Dateien auf der Platte bleiben unberührt.") } else { tr("Hier gibt es nichts aufzuräumen.") })).when(any, |d| d.child(list))
     }
@@ -1009,6 +1017,7 @@ impl ConflictSheet {
                     .flex()
                     .items_center()
                     .justify_center()
+                    .rounded_b(px(radius::CONTROL - 1.))
                     .bg(t.secondary_bg)
                     .child(match (kind, path) {
                         (Some(ConflictKind::DeletedThere), _) if !mine => caption(tr("Hier gelöscht"), t).into_any_element(),

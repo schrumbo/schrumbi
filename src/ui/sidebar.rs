@@ -16,8 +16,6 @@ use crate::core::library::{self, Library, Route};
 use crate::core::prefs::{self, Shortcut};
 use crate::core::shortcuts::ShortcutAction;
 
-/// Height of the title band that holds the traffic lights.
-pub const BAND: f32 = if super::chrome::CUSTOM { 8. } else { 52. };
 /// Width of the sidebar: one column of icons.
 pub const RAIL: f32 = 48.;
 
@@ -139,7 +137,7 @@ fn tab(id: SharedString, active: bool, dim: bool, glyph: AnyElement, label: Stri
 
 /// An invisible button over a tab, so the row can open a menu and still look like every other tab.
 fn menu_overlay(id: &'static str) -> Button {
-    Button::new(id).ghost().w_full().h(px(ROW))
+    Button::new(id).ghost().rounded(px(0.)).w_full().h(px(ROW))
 }
 
 /// The sidebar: one column of icons, each named by its tooltip.
@@ -248,7 +246,6 @@ pub fn render(lib: &Library, update: Option<String>, t: &Theme, cx: &App) -> Div
     let bottom = div()
         .flex()
         .flex_col()
-        .pb(px(space::S))
         .when_some(update, |d, version| {
             let label = trf("Update auf %@", &[&version]);
             d.child(tab("tab-update".into(), false, false, icon("download", iconsize::L, t.accent).into_any_element(), label.clone(), None, label, t).on_click(|_, window, cx| super::updates::show(window, cx)))
@@ -309,7 +306,7 @@ fn sync_row(t: &Theme, cx: &App) -> Option<AnyElement> {
             .into_any_element(),
         RowKind::Conflicts => base.on_click(|_, _, cx| act(cx, |l| l.show_conflicts = true)).into_any_element(),
         RowKind::Panel => base
-            .child(div().absolute().inset_0().child(super::sync_panel::overlay(row.help, cx)))
+            .child(div().absolute().inset_0().child(super::sync_panel::overlay(cx)))
             .context_menu(|menu, _, _| {
                 menu.item(PopupMenuItem::new(tr("Jetzt synchronisieren")).on_click(|_, _, cx| super::sync::run(None, true, cx)))
                     .item(PopupMenuItem::new(tr("Einstellungen")).on_click(|_, _, cx| super::settings::open_sync(cx)))

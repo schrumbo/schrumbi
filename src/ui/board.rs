@@ -189,20 +189,20 @@ fn month(lib: &Library, anchor: NaiveDate, narrow: bool, t: &Theme) -> Div {
         .py(px(space::XS))
         .child(div().w(px(cal::KW)).flex_none().text_size(px(font::CAPTION2)).font_weight(FontWeight::SEMIBOLD).text_color(t.tertiary).text_center().child(tr("KW")))
         .children(grid[0].iter().map(|d| div().flex_1().text_size(px(font::CAPTION)).font_weight(FontWeight::SEMIBOLD).text_color(if day::is_weekend(*d) { t.tertiary } else { t.secondary }).text_center().child(day::weekday_short(*d).to_uppercase())));
-    let rows = grid.iter().zip(weeks).map(|(row, kw)| {
+    let rows = grid.iter().zip(weeks).enumerate().map(|(r, (row, kw))| {
         div()
             .flex()
             .h(px(row_height))
             .border_t_1()
             .border_color(line)
             .child(div().w(px(cal::KW)).flex_none().pt(px(cal::CELL_PAD + space::XXS)).text_size(px(font::CAPTION2)).text_color(t.tertiary).text_center().font_features(tabular()).child(kw.to_string()))
-            .children(row.iter().map(|d| cell(lib, *d, anchor.month(), by_day.get(d).map_or(&[][..], Vec::as_slice), first, row_height, narrow, line, t)))
+            .children(row.iter().enumerate().map(|(c, d)| cell(lib, *d, anchor.month(), by_day.get(d).map_or(&[][..], Vec::as_slice), first, row_height, narrow, line, if r + 1 == calendar::ROWS && c + 1 == row.len() { radius::CARD - 1. } else { 0. }, t)))
     });
     div().flex().flex_col().rounded(px(radius::CARD)).border_1().border_color(line).bg(t.content).overflow_hidden().child(head).children(rows)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn cell(lib: &Library, d: NaiveDate, month: u32, items: &[&Assignment], first: NaiveDate, row_height: f32, narrow: bool, line: Hsla, t: &Theme) -> AnyElement {
+fn cell(lib: &Library, d: NaiveDate, month: u32, items: &[&Assignment], first: NaiveDate, row_height: f32, narrow: bool, line: Hsla, corner: f32, t: &Theme) -> AnyElement {
     let today = lib.today();
     let is_today = d == today;
     let in_month = d.month() == month;
@@ -264,6 +264,7 @@ fn cell(lib: &Library, d: NaiveDate, month: u32, items: &[&Assignment], first: N
         .gap(px(space::XXS))
         .border_l_1()
         .border_color(line)
+        .rounded_br(px(corner))
         .bg(bg)
         .when(!in_month, |c| c.opacity(0.45))
         .child(

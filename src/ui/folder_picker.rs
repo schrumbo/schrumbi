@@ -173,6 +173,7 @@ impl Render for FolderPicker {
                         let selected = me.read(cx).selected.contains(&line.rel);
                         let (a, b, rel_a, rel_b) = (me.clone(), me.clone(), line.rel.clone(), line.rel.clone());
                         let inside = line.inside;
+                        let corner = if i + 1 == count { radius::CARD - 1. } else { 0. };
                         div()
                             .id(("folder-row", i))
                             .h(px(control::M))
@@ -184,8 +185,8 @@ impl Render for FolderPicker {
                             .gap(px(space::XS))
                             .cursor_pointer()
                             .text_size(px(font::CALLOUT))
-                            .when(cursor == Some(i), |d| d.bg(t.ink.opacity(0.08)))
-                            .when(cursor != Some(i), |d| d.soft(t.ink.opacity(0.05), 0.))
+                            .when(cursor == Some(i), |d| d.rounded_b(px(corner)).bg(t.ink.opacity(0.08)))
+                            .when(cursor != Some(i), |d| d.soft_clipped(t.ink.opacity(0.05), 0., corner))
                             .child(if line.has_children {
                                 div()
                                     .id(("folder-fold", i))

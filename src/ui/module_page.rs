@@ -587,6 +587,8 @@ fn overview_rail(lib: &Library, m: &Module, t: &Theme) -> Option<Div> {
     if !links.is_empty() {
         any = true;
         let hover = t.ink.opacity(0.05);
+        let last = links.len().saturating_sub(1);
+        let inner = super::theme::radius::CARD - 1.;
         let rows = links.into_iter().enumerate().map(|(i, link)| {
             let url = link.url().map(|u| u.to_string()).unwrap_or_default();
             div()
@@ -598,7 +600,7 @@ fn overview_rail(lib: &Library, m: &Module, t: &Theme) -> Option<Div> {
                 .h(px(super::theme::control::M))
                 .cursor_pointer()
                 .key_nav()
-                .soft(hover, 0.)
+                .soft_clipped(hover, if i == 0 { inner } else { 0. }, if i == last { inner } else { 0. })
                 .tooltip(tip(link.address.clone()))
                 .child(icon("external-link", iconsize::S, t.secondary))
                 .child(div().flex_1().min_w_0().truncate().child(if link.title.is_empty() { link.address.clone() } else { link.title.clone() }))

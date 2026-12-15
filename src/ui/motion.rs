@@ -74,6 +74,7 @@ pub trait Soft {
     fn soft(self, color: Hsla, radius: f32) -> Self;
     /// Like `soft`, with a line of `width` at the left edge in `line` that fades with it.
     fn soft_edge(self, color: Hsla, radius: f32, line: Hsla, width: f32) -> Self;
+    fn soft_clipped(self, color: Hsla, top: f32, bottom: f32) -> Self;
 }
 
 impl Soft for Stateful<Div> {
@@ -81,18 +82,27 @@ impl Soft for Stateful<Div> {
         self.soft_edge(color, radius, color, 0.)
     }
 
-    fn soft_edge(mut self, color: Hsla, radius: f32, line: Hsla, width: f32) -> Self {
-        if self.style().position.is_none() {
-            self = self.relative();
-        }
-        super::drive::marked(self, "clickable").child(HoverLayer { color, radius, line, width })
+    fn soft_edge(self, color: Hsla, radius: f32, line: Hsla, width: f32) -> Self {
+        layered(self, HoverLayer { color, top: radius, bottom: radius, line, width })
     }
+
+    fn soft_clipped(self, color: Hsla, top: f32, bottom: f32) -> Self {
+        layered(self, HoverLayer { color, top, bottom, line: color, width: 0. })
+    }
+}
+
+fn layered(mut row: Stateful<Div>, layer: HoverLayer) -> Stateful<Div> {
+    if row.style().position.is_none() {
+        row = row.relative();
+    }
+    super::drive::marked(row, "clickable").child(layer)
 }
 
 #[derive(IntoElement)]
 struct HoverLayer {
     color: Hsla,
-    radius: f32,
+    top: f32,
+    bottom: f32,
     line: Hsla,
     width: f32,
 }
@@ -108,7 +118,8 @@ impl RenderOnce for HoverLayer {
             .id("soft")
             .absolute()
             .inset_0()
-            .rounded(px(self.radius))
+            .rounded_t(px(self.top))
+            .rounded_b(px(self.bottom))
             .when(level > 0., |d| d.bg(Hsla { a: (self.color.a * level).min(1.), ..self.color }))
             .when(level > 0. && self.width > 0., |d| d.child(div().absolute().top_0().bottom_0().left_0().w(px(self.width)).bg(Hsla { a: (self.line.a * level).min(1.), ..self.line })))
             .on_hover(move |hovered, _, cx| on_hover.update(cx, |s, cx| {

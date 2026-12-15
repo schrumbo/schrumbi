@@ -137,6 +137,7 @@ impl RenderOnce for Example {
                 .id(("help-ex-code", id))
                 .px(px(space::L))
                 .py(px(space::M))
+                .rounded_b(px(radius::CARD - 1.))
                 .bg(t.secondary_bg)
                 .font_family(Theme::mono_family())
                 .text_size(px(font::CALLOUT))

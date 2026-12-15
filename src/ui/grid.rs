@@ -82,11 +82,13 @@ pub fn render(lib: &Library, st: &GridState, width: f32, view: Entity<super::pag
     let future: Vec<&Slot> = slots.iter().filter(|s| s.monday > current).collect();
 
     let strip_view = view.clone();
+    let inner = radius::CARD - 1.;
+    let ends_past = this_week.is_none() && future.is_empty();
     let mut weeks = grouped(t);
     if !past.is_empty() {
         let v = view.clone();
         weeks = weeks.child(
-            row_button("past-weeks", t)
+            row_button("past-weeks", inner, if !st.show_past && ends_past { inner } else { 0. }, t)
                 .flex()
                 .items_center()
                 .gap(px(space::S))
@@ -101,20 +103,25 @@ pub fn render(lib: &Library, st: &GridState, width: f32, view: Entity<super::pag
                 })),
         );
         if st.show_past {
-            for s in &past {
-                weeks = weeks.child(divider(t)).child(week_row(lib, st, s, current, false, view.clone(), t));
+            for (i, s) in past.iter().enumerate() {
+                let bottom = if ends_past && i + 1 == past.len() { inner } else { 0. };
+                weeks = weeks.child(divider(t)).child(week_row(lib, st, s, false, (0., bottom), view.clone(), t));
             }
         }
-        weeks = weeks.child(divider(t));
+        if !ends_past {
+            weeks = weeks.child(divider(t));
+        }
     }
     if let Some(s) = this_week {
-        weeks = weeks.child(week_row(lib, st, s, current, true, view.clone(), t));
+        let corners = (if past.is_empty() { inner } else { 0. }, if future.is_empty() { inner } else { 0. });
+        weeks = weeks.child(week_row(lib, st, s, true, corners, view.clone(), t));
     }
     for (i, s) in future.iter().enumerate() {
         if i > 0 || this_week.is_some() {
             weeks = weeks.child(divider(t));
         }
-        weeks = weeks.child(week_row(lib, st, s, current, false, view.clone(), t));
+        let corners = (if i == 0 && this_week.is_none() && past.is_empty() { inner } else { 0. }, if i + 1 == future.len() { inner } else { 0. });
+        weeks = weeks.child(week_row(lib, st, s, false, corners, view.clone(), t));
     }
 
     let view_for_strip = strip_view;
@@ -234,7 +241,10 @@ const BAR_MIN_PAGE: f32 = 720.;
 
 fn module_list(lib: &Library, bars: bool, t: &Theme) -> Div {
     let mut list = grouped(t);
-    for (i, m) in lib.semester_modules().into_iter().enumerate() {
+    let modules = lib.semester_modules();
+    let last = modules.len().saturating_sub(1);
+    let inner = radius::CARD - 1.;
+    for (i, m) in modules.into_iter().enumerate() {
         if i > 0 {
             list = list.child(divider(t));
         }
@@ -244,7 +254,7 @@ fn module_list(lib: &Library, bars: bool, t: &Theme) -> Div {
         let id = m.id.clone();
         let color = t.palette(&m.color);
         list = list.child(
-            row_button(SharedString::from(format!("module-row-{}", m.id)), t)
+            row_button(SharedString::from(format!("module-row-{}", m.id)), if i == 0 { inner } else { 0. }, if i == last { inner } else { 0. }, t)
                 .flex()
                 .items_center()
                 .gap(px(space::M))
@@ -272,7 +282,7 @@ fn module_list(lib: &Library, bars: bool, t: &Theme) -> Div {
     list
 }
 
-fn week_row(lib: &Library, st: &GridState, slot: &Slot, current: NaiveDate, force_open: bool, view: Entity<super::pages::Pages>, t: &Theme) -> AnyElement {
+fn week_row(lib: &Library, st: &GridState, slot: &Slot, force_open: bool, (top, bottom): (f32, f32), view: Entity<super::pages::Pages>, t: &Theme) -> AnyElement {
     let entries = items(lib, slot);
     if let (Some(name), true) = (&slot.break_name, entries.is_empty()) {
         return div()
@@ -286,7 +296,7 @@ fn week_row(lib: &Library, st: &GridState, slot: &Slot, current: NaiveDate, forc
             .child(div().text_size(px(font::CAPTION)).text_color(t.tertiary).child(trf("ab %@", &[&day::short_date(slot.monday)])))
             .into_any_element();
     }
-    let is_current = slot.monday == current;
+    let is_current = slot.monday == day::monday(lib.today());
     let open = force_open || st.expanded.contains(&slot.monday);
     let mandatory: Vec<_> = entries.iter().filter(|a| !a.optional && lib.status(a) != Status::Skipped).collect();
     let done = mandatory.iter().filter(|a| lib.is_done(a)).count();
@@ -306,7 +316,7 @@ fn week_row(lib: &Library, st: &GridState, slot: &Slot, current: NaiveDate, forc
         .py(px(space::M))
         .when(!force_open, |d| {
             let hover = t.ink.opacity(0.06);
-            d.cursor_pointer().key_nav().soft(hover, 0.).on_click(move |_, _, cx| v1.update(cx, |p, cx| {
+            d.cursor_pointer().key_nav().soft_clipped(hover, top, if open && !entries.is_empty() { 0. } else { bottom }).on_click(move |_, _, cx| v1.update(cx, |p, cx| {
                 if !p.grid.expanded.remove(&monday) {
                     p.grid.expanded.insert(monday);
                 }
@@ -337,7 +347,7 @@ fn week_row(lib: &Library, st: &GridState, slot: &Slot, current: NaiveDate, forc
         .id(SharedString::from(format!("week-row-{}", slot.monday)))
         .flex()
         .flex_col()
-        .when(is_current, |d| d.bg(t.accent.opacity(0.06)))
+        .when(is_current, |d| d.rounded_t(px(top)).rounded_b(px(bottom)).bg(t.accent.opacity(0.06)))
         .when_some(anchor, |d, a| d.anchor_scroll(Some(a)))
         .child(header)
         .when(!entries.is_empty(), |d| {
