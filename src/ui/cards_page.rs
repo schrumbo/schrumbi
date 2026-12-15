@@ -1001,7 +1001,7 @@ impl CardsPage {
         })
         .track_scroll(&self.deck_scroll)
         .size_full();
-        div().w(px(260.)).flex_none().h_full().flex().flex_col().bg(t.column).border_r_1().border_color(t.separator).child(div().flex_none().h(px(control::SUBBAR)).px(px(space::M)).flex().items_center().border_b_1().border_color(t.separator).font_weight(FontWeight::SEMIBOLD).child(div().flex_1().child(tr("Stapel"))).child(Button::new("cards-new-side").ghost().small().icon(menu_icon("plus")).tooltip(tr("Neue Karte (N)")).on_click(cx.listener(|p, _, window, cx| p.compose(None, window, cx))))).child(head).child(div().flex_1().min_h_0().child(tree))
+        div().w(px(260.)).flex_none().h_full().flex().flex_col().bg(t.column).border_r_1().border_color(t.separator).child(div().flex_none().h(px(control::SUBBAR)).px(px(space::M)).flex().items_center().border_b_1().border_color(t.separator).font_weight(FontWeight::SEMIBOLD).child(div().flex_1().child(tr("Stapel"))).child(Button::new("cards-new-side").ghost().small().icon(menu_icon("plus")).tooltip(tr("Neue Karte (N)")).on_click(cx.listener(|p, _, window, cx| p.compose(None, window, cx))))).child(head).child(div().relative().flex_1().min_h_0().child(tree).vertical_scrollbar(&self.deck_scroll))
     }
 
     fn stat_tile(label: String, value: String, detail: Option<String>, t: &Theme) -> Div {
@@ -1344,13 +1344,13 @@ impl CardsPage {
         } else {
             let (count, shown) = (rows.len(), rows.clone());
             let listed = all.clone();
-            uniform_list("cards-list", count, move |range, _, cx| {
+            let rows = uniform_list("cards-list", count, move |range, _, cx| {
                 let t = Theme::get(cx);
                 range.filter_map(|i| { let card = listed.get(shown[i])?; Some(Self::card_row(card, i, selected.as_deref() == Some(card.id()), marked.contains(card.id()), now, me.clone(), &t)) }).collect::<Vec<_>>()
             })
             .track_scroll(&self.list_scroll)
-            .size_full()
-            .into_any_element()
+            .size_full();
+            div().relative().size_full().child(rows).vertical_scrollbar(&self.list_scroll).into_any_element()
         };
         let current_filter = self.filter;
         let current_order = self.order;

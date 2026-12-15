@@ -127,6 +127,7 @@ fn panel_view(window: &mut Window, cx: &mut App) -> AnyElement {
 pub struct SyncPanel {
     message: Entity<InputState>,
     show_details: bool,
+    files: UniformListScrollHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -141,7 +142,7 @@ impl SyncPanel {
             InputEvent::PressEnter { .. } => this.start(cx),
             _ => {}
         })];
-        Self { message, show_details: false, _subs: subs }
+        Self { message, show_details: false, files: UniformListScrollHandle::new(), _subs: subs }
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
@@ -237,14 +238,17 @@ impl Render for SyncPanel {
                 .into_any_element()
         } else {
             div()
+                .relative()
                 .h(px(list_height))
                 .child(
                     uniform_list("sync-files", count, move |range, _, cx| {
                         let t = Theme::get(cx);
                         range.map(|i| file_row(&files[i], list_root.as_ref(), codes[i].clone(), i, &t).into_any_element()).collect::<Vec<_>>()
                     })
+                    .track_scroll(&self.files)
                     .h_full(),
                 )
+                .vertical_scrollbar(&self.files)
                 .into_any_element()
         };
         let problem = error.as_ref().map(|e| {

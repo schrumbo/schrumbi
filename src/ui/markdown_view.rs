@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
@@ -1911,7 +1912,10 @@ impl RenderOnce for Table {
             .overflow_hidden()
             .children(head)
             .children(rows);
-        div().id(self.id).w_full().overflow_x_scroll().when_some(self.scroll, |d, scroll| d.track_scroll(&scroll)).child(frame)
+        match self.scroll {
+            Some(scroll) => div().relative().w_full().child(div().id(self.id).w_full().overflow_x_scroll().track_scroll(&scroll).child(frame)).horizontal_scrollbar(&scroll).into_any_element(),
+            None => div().w_full().overflow_x_scrollbar().id(self.id).child(frame).into_any_element(),
+        }
     }
 }
 
@@ -2233,9 +2237,9 @@ fn code_block(lang: Option<&str>, code: &str, cx: &Ctx) -> AnyElement {
         .group(group.clone())
         .child(
             div()
-                .id(("md-code", order))
                 .w_full()
-                .overflow_x_scroll()
+                .overflow_x_scrollbar()
+                .id(("md-code", order))
                 .p(px(space::M))
                 .pr(px(space::S + control::S + space::XS))
                 .rounded(px(radius::CONTROL))

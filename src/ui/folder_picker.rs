@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::Sizable;
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -164,7 +165,7 @@ impl Render for FolderPicker {
             unavailable("folder", tr("Keine Ordner gefunden"), tr("Lege den Ordner an, er taucht dann hier auf."), &t).into_any_element()
         } else {
             let list = lines.clone();
-            uniform_list("folder-tree", count, move |range, _, cx| {
+            let tree = uniform_list("folder-tree", count, move |range, _, cx| {
                 let t = Theme::get(cx);
                 range
                     .map(|i| {
@@ -214,8 +215,8 @@ impl Render for FolderPicker {
                     .collect::<Vec<_>>()
             })
             .track_scroll(&self.scroll)
-            .size_full()
-            .into_any_element()
+            .size_full();
+            div().relative().size_full().child(tree).vertical_scrollbar(&self.scroll).into_any_element()
         };
         div()
             .id("folder-picker")

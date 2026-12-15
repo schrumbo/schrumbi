@@ -2,6 +2,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -131,9 +132,9 @@ impl RenderOnce for Example {
         let body = if self.show_source {
             let (text, marks) = highlighted(&self.source, &t);
             div()
-                .id(("help-ex-code", id))
                 .w_full()
-                .overflow_x_scroll()
+                .overflow_x_scrollbar()
+                .id(("help-ex-code", id))
                 .px(px(space::L))
                 .py(px(space::M))
                 .bg(t.secondary_bg)
