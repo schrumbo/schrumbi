@@ -247,6 +247,15 @@ pub struct Snapshot {
     pub missing: BTreeSet<String>,
     /// Due dates already announced as near: task id to the due date announced.
     pub announced: BTreeMap<i64, i64>,
+    #[serde(skip)]
+    pub trouble: Trouble,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Trouble {
+    pub statuses: usize,
+    pub notices: bool,
+    pub calendar: bool,
 }
 
 /// What the user can do with a task right now.
@@ -1044,7 +1053,8 @@ impl Client {
                 let before = old.status.get(&t.id);
                 let settled = before.is_some_and(|s| s.graded && s.feedback.as_ref().is_some_and(|f| !f.grade.is_empty()));
                 let recent = t.due == 0 || (t.due - now).abs() < 45 * 86400 || t.modified > old.fetched;
-                full || before.is_none() || (!settled && recent) || old.task(t.id).is_none_or(|o| o.modified != t.modified)
+                let waiting = before.is_some_and(|s| !s.graded && s.holds_something());
+                full || before.is_none() || (!settled && (recent || waiting)) || old.task(t.id).is_none_or(|o| o.modified != t.modified)
             })
             .collect();
         let next = AtomicUsize::new(0);
@@ -1069,6 +1079,7 @@ impl Client {
         if let Some(e) = statuses.iter().find_map(|(_, r)| r.as_ref().err().filter(|e| e.needs_login())) {
             return Err(e.clone());
         }
+        let failed_statuses = statuses.iter().filter(|(_, r)| r.as_ref().is_err_and(|e| !matches!(e, Error::Unavailable))).count();
         if statuses.iter().any(|(_, r)| r.is_ok()) {
             missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove("mod_assign_get_submission_status");
         }
@@ -1109,22 +1120,29 @@ impl Client {
                 missing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove("core_comment_get_comments");
             }
         }
+        let mut trouble = Trouble { statuses: failed_statuses, ..Trouble::default() };
         let notices = match self.try_call(&missing, "message_popup_get_popup_notifications", &[("useridto", user.to_string()), ("newestfirst", "1".into()), ("limit", "30".into()), ("offset", "0".into())]) {
             Ok(v) => parse_notices(&v),
-            Err(_) => old.notices.clone(),
+            Err(e) => {
+                trouble.notices = !matches!(e, Error::Unavailable);
+                old.notices.clone()
+            }
         };
         let events = if old.lacks("core_calendar_get_calendar_events") && !full {
             old.events.clone()
         } else {
             match self.try_call(&missing, "core_calendar_get_calendar_events", &refs(&event_params(courses, now))) {
                 Ok(v) => parse_events(&v),
-                Err(_) => old.events.clone(),
+                Err(e) => {
+                    trouble.calendar = !matches!(e, Error::Unavailable);
+                    old.events.clone()
+                }
             }
         };
         for s in status.values_mut() {
             s.settle(user);
         }
-        let mut fresh = Snapshot { site: self.site.address(), user, fetched: now, tasks, status, comments, notices, events, news: Vec::new(), missing: missing.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner), announced: old.announced.clone() };
+        let mut fresh = Snapshot { site: self.site.address(), user, fetched: now, tasks, status, comments, notices, events, news: Vec::new(), missing: missing.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner), announced: old.announced.clone(), trouble };
         let mut news = news_between(old, &fresh, now);
         let soon = due_soon(&fresh, now);
         for n in &soon {

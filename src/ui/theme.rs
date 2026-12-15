@@ -163,6 +163,7 @@ pub mod moodle {
     pub const SEGMENT: f32 = 84.;
     /// The dot that marks something unread.
     pub const UNREAD: f32 = 6.;
+    pub const REPORT_MAX: f32 = 168.;
     /// Width of the assignment list beside the chosen one.
     pub const LIST: f32 = 320.;
     /// From this window width on, the list and the chosen assignment sit side by side.

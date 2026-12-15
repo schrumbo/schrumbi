@@ -220,6 +220,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ToggleInspector, cx| super::ai::toggle_details(cx));
     cx.on_action(|_: &ToggleAi, cx| super::ai::toggle_column(cx));
     cx.on_action(|_: &Refresh, cx| {
+        if super::moodle_page::shown(cx) {
+            super::moodle_page::with_page(cx, super::moodle_page::MoodlePage::refresh_all);
+            return;
+        }
         act(cx, |l| l.refresh());
         state::reindex(cx);
     });

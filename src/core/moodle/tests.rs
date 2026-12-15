@@ -62,6 +62,18 @@ fn site_info_and_course_lists_parse_defensively() {
 }
 
 #[test]
+fn contents_include_files_of_books_and_skip_pages_and_links() {
+    let v = serde_json::json!([{ "name": "Woche 1", "modules": [
+        { "id": 10, "modname": "book", "name": "Skript", "contents": [{ "type": "file", "filename": "Kapitel.pdf", "fileurl": "https://m.example/f/1", "filesize": 5, "timemodified": 7 }] },
+        { "id": 13, "modname": "book", "name": "Buch", "contents": [{ "type": "file", "filename": "index.html", "filepath": "/5/", "mimetype": "text/html", "fileurl": "https://m.example/f/4" }] },
+        { "id": 11, "modname": "page", "name": "Seite", "contents": [{ "type": "file", "filename": "index.html", "fileurl": "https://m.example/f/2" }] },
+        { "id": 12, "modname": "url", "name": "Link", "contents": [{ "type": "url", "filename": "x", "fileurl": "https://m.example/f/3" }] },
+    ] }]);
+    let files = parse_contents(1, &v);
+    assert_eq!(files.iter().map(|f| (f.kind.as_str(), f.name.as_str())).collect::<Vec<_>>(), [("book", "Kapitel.pdf")]);
+}
+
+#[test]
 fn contents_keep_only_files_of_resources_and_folders() {
     let files = parse_contents(1234, &fixture("contents"));
     let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();

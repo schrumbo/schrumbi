@@ -8,6 +8,7 @@ use std::time::Duration;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -115,6 +116,75 @@ impl Row {
 
 type Arrived = Arc<Mutex<Vec<(Arc<str>, PathBuf)>>>;
 
+struct FilesLook {
+    error: Option<Error>,
+    new: usize,
+    newer: usize,
+    files: usize,
+    courses: usize,
+    missed: Vec<(String, Error)>,
+}
+
+struct Update {
+    files: bool,
+    tasks_from: Option<u64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Good,
+    Warn,
+    Info,
+}
+
+struct Report {
+    at: i64,
+    title: String,
+    lines: Vec<(Level, String)>,
+    login: bool,
+    retry: bool,
+}
+
+fn why(e: &Error) -> String {
+    match e {
+        Error::Offline => tr("Moodle ist gerade nicht erreichbar. Prüfe deine Verbindung oder das Uni-Netz."),
+        Error::KeyInvalid => format!("{} {}", e.message(), tr("Melde dich neu an.")),
+        other => other.message(),
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    if n == 1 { tr(one) } else { trf(many, &[&n.to_string()]) }
+}
+
+fn function_word(function: &str) -> Option<String> {
+    Some(match function {
+        "mod_assign_get_assignments" => tr("Abgaben"),
+        "mod_assign_get_submission_status" => tr("Abgabestatus"),
+        "core_comment_get_comments" => tr("Kommentare"),
+        "message_popup_get_popup_notifications" => tr("Mitteilungen"),
+        "core_calendar_get_calendar_events" => tr("Kalender"),
+        _ => return None,
+    })
+}
+
+fn news_parts(look: &super::moodle_tasks::Look) -> Vec<String> {
+    use crate::core::moodle::assign::Kind;
+    let mut parts = Vec::new();
+    for (kind, n) in &look.news {
+        parts.push(match kind {
+            Kind::NewTask => plural(*n, "1 neue Aufgabe", "%@ neue Aufgaben"),
+            Kind::Changed => plural(*n, "1 Frist geändert", "%@ Fristen geändert"),
+            Kind::Grade => plural(*n, "1 neue Note", "%@ neue Noten"),
+            Kind::Feedback => plural(*n, "1 neues Feedback", "%@ neue Feedbacks"),
+            Kind::Comment => plural(*n, "1 neuer Kommentar", "%@ neue Kommentare"),
+            Kind::DueSoon => plural(*n, "1 Aufgabe bald fällig", "%@ Aufgaben bald fällig"),
+            Kind::Moodle => plural(*n, "1 Mitteilung", "%@ Mitteilungen"),
+        });
+    }
+    parts
+}
+
 /// A running bulk download.
 struct Bulk {
     total: usize,
@@ -179,6 +249,9 @@ pub struct MoodlePage {
     courses_from: usize,
     submit: Option<Entity<super::moodle_submit::SubmitView>>,
     news: Option<Entity<super::moodle_news::NewsView>>,
+    files_look: Option<FilesLook>,
+    updating: Option<Update>,
+    report: Option<Report>,
     _subs: Vec<Subscription>,
 }
 
@@ -335,6 +408,10 @@ pub fn part_is(part: Part, cx: &App) -> bool {
     PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)).is_some_and(|page| page.read(cx).part_shown() == part) && state::read(cx, |l| *l.route() == crate::core::library::Route::Moodle)
 }
 
+pub fn shown(cx: &App) -> bool {
+    signed_in(cx) && state::read(cx, |l| *l.route() == crate::core::library::Route::Moodle)
+}
+
 /// Runs `f` on the Moodle page, if it was opened; for palette commands.
 pub fn with_page(cx: &mut App, f: impl FnOnce(&mut MoodlePage, &mut Context<MoodlePage>)) {
     if let Some(page) = PAGE.with(|p| p.borrow().as_ref().and_then(WeakEntity::upgrade)) {
@@ -387,7 +464,7 @@ impl MoodlePage {
                 p.sign_in(cx);
             }
         };
-        let subs = vec![cx.subscribe(&address, enter), cx.subscribe(&user, enter), cx.subscribe(&password, enter), cx.subscribe(&key, enter), cx.observe(&state::lib(cx), |p, _, cx| p.library_changed(cx))];
+        let subs = vec![cx.subscribe(&address, enter), cx.subscribe(&user, enter), cx.subscribe(&password, enter), cx.subscribe(&key, enter), cx.observe(&state::lib(cx), |p, _, cx| p.library_changed(cx)), cx.observe(&super::moodle_tasks::entity(cx), |p, _, cx| p.try_finish(cx))];
         if !prefs::with(|p| p.moodle_seen) {
             prefs::update(|p| p.moodle_seen = true);
         }
@@ -428,6 +505,9 @@ impl MoodlePage {
             courses_from: 0,
             submit: None,
             news: None,
+            files_look: None,
+            updating: None,
+            report: None,
             _subs: subs,
         };
         PAGE.with(|p| *p.borrow_mut() = Some(cx.weak_entity()));
@@ -574,15 +654,21 @@ impl MoodlePage {
         self.cancel_refresh = cancel.clone();
         let asked = (account.site.clone(), account.token.clone());
         let cancel_now = cancel.clone();
+        let known = self.listing.clone();
         let task = cx.background_spawn(async move {
-            let listing = Client::new(site.clone(), account.token).listing(&cancel)?;
+            let mut listing = Client::new(site.clone(), account.token).listing(&cancel)?;
+            let known = known.or_else(|| moodle::load_cache(&site.address()).map(Arc::new));
+            if let Some(old) = known.filter(|o| o.site == listing.site && !listing.missed.is_empty()) {
+                let kept: Vec<RemoteFile> = old.files.iter().filter(|f| listing.missed.contains(&f.course)).cloned().collect();
+                listing.files.extend(kept);
+            }
             let keys: Vec<Arc<str>> = listing.files.iter().map(|f| Arc::from(f.key(&site.key()))).collect();
             let present = present_keys(&listing.files, &keys, &targets, inbox.as_deref());
             Ok::<_, Error>((listing, keys, present))
         });
         cx.spawn(async move |page, cx| {
             let result = task.await;
-            let _ = page.update(cx, |p, cx| {
+            match page.update(cx, |p, cx| {
                 p.loading = false;
                 if cancel_now.load(Ordering::Relaxed) || !Arc::ptr_eq(&p.cancel_refresh, &cancel_now) || p.account.as_ref().map(|a| (a.site.clone(), a.token.clone())) != Some(asked) {
                     if p.account.is_some() {
@@ -596,16 +682,245 @@ impl MoodlePage {
                         p.problem = None;
                         let (saved, turn) = (listing.clone(), moodle::cache_turn());
                         cx.background_spawn(async move { moodle::save_cache(&saved, turn) }).detach();
+                        let before = p.waiting_set();
+                        let names: HashMap<i64, String> = listing.courses.iter().map(|c| (c.id, c.name.clone())).collect();
+                        let missed: Vec<(String, Error)> = listing
+                            .missed
+                            .iter()
+                            .map(|id| (names.get(id).filter(|n| !n.trim().is_empty()).cloned().unwrap_or_else(|| trf("Kurs %@", &[&id.to_string()])), listing.missed_why.get(id).cloned().unwrap_or(Error::Offline)))
+                            .collect();
+                        let (files, courses) = (listing.files.len(), listing.courses.len());
                         p.apply(listing, keys, present);
+                        let after = p.waiting_set();
+                        let (new, newer) = after.iter().filter(|(k, _)| !before.contains_key(*k)).fold((0, 0), |(a, b), (_, newer)| if *newer { (a, b + 1) } else { (a + 1, b) });
+                        p.files_look = Some(FilesLook { error: None, new, newer, files, courses, missed });
                     }
                     Err(Error::Cancelled) => {}
-                    Err(e) => p.problem = Some(e),
+                    Err(e) => {
+                        p.files_look = Some(FilesLook { error: Some(e.clone()), new: 0, newer: 0, files: 0, courses: 0, missed: Vec::new() });
+                        p.problem = Some(e);
+                    }
                 }
+                if let Some(u) = &mut p.updating
+                    && p.files_look.is_some()
+                {
+                    u.files = true;
+                }
+                p.try_finish(cx);
                 cx.notify();
-            });
+            }) {
+                Ok(()) | Err(_) => {}
+            }
         })
         .detach();
         cx.notify();
+    }
+
+    fn waiting_set(&self) -> HashMap<Arc<str>, bool> {
+        let Some(listing) = &self.listing else { return HashMap::new() };
+        record::with(|r| {
+            listing
+                .files
+                .iter()
+                .zip(self.keys.iter())
+                .filter_map(|(f, k)| match r.seen(k, f, self.present.contains(k)) {
+                    Seen::New => Some((k.clone(), false)),
+                    Seen::Newer => Some((k.clone(), true)),
+                    Seen::Got => None,
+                })
+                .collect()
+        })
+    }
+
+    pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        if self.account.is_none() || self.updating.is_some() {
+            return;
+        }
+        self.report = None;
+        self.files_look = None;
+        let tasks_from = super::moodle_tasks::enabled().then(|| super::moodle_tasks::read(cx, |t| t.looks));
+        self.updating = Some(Update { files: false, tasks_from });
+        if tasks_from.is_some() {
+            super::moodle_tasks::check(true, cx);
+        }
+        if self.loading {
+            self.cancel_refresh.store(true, Ordering::Relaxed);
+        } else {
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    fn try_finish(&mut self, cx: &mut Context<Self>) {
+        let Some(update) = &self.updating else { return };
+        if !update.files {
+            return;
+        }
+        let look = match update.tasks_from.filter(|_| super::moodle_tasks::enabled()) {
+            None => None,
+            Some(from) => {
+                let (looks, checking, look) = super::moodle_tasks::read(cx, |t| (t.looks, t.checking, t.look.clone()));
+                if looks <= from && checking {
+                    return;
+                }
+                look.filter(|_| looks > from)
+            }
+        };
+        let tasks_asked = update.tasks_from.is_some() && super::moodle_tasks::enabled();
+        self.updating = None;
+        self.report = Some(self.build_report(look, tasks_asked));
+        cx.notify();
+    }
+
+    fn build_report(&self, look: Option<super::moodle_tasks::Look>, tasks_asked: bool) -> Report {
+        let mut lines: Vec<(Level, String)> = Vec::new();
+        let mut login = false;
+        let mut files_failed = false;
+        match &self.files_look {
+            Some(f) if f.error.is_none() => {
+                let mut parts = Vec::new();
+                if f.new > 0 {
+                    parts.push(plural(f.new, "1 neue Datei", "%@ neue Dateien"));
+                }
+                if f.newer > 0 {
+                    parts.push(plural(f.newer, "1 neue Version", "%@ neue Versionen"));
+                }
+                let text = if parts.is_empty() { trf("nichts Neues · %@ Dateien in %@ Kursen geprüft", &[&f.files.to_string(), &f.courses.to_string()]) } else { parts.join(", ") };
+                lines.push((Level::Good, format!("{}: {text}", tr("Dateien"))));
+                if !f.missed.is_empty() {
+                    let names: Vec<&str> = f.missed.iter().take(2).map(|(n, _)| n.as_str()).collect();
+                    let more = if f.missed.len() > 2 { " …" } else { "" };
+                    let reason = f.missed.first().map(|(_, e)| why(e)).unwrap_or_default();
+                    lines.push((Level::Warn, trf("Nicht lesbar, Stand wie zuletzt: %@%@. %@", &[&names.join(", "), &more, &reason])));
+                }
+            }
+            Some(f) => {
+                files_failed = true;
+                let e = f.error.clone().unwrap_or(Error::Offline);
+                login |= e.needs_login();
+                lines.push((Level::Warn, trf("Dateien nicht geprüft: %@", &[&why(&e)])));
+            }
+            None => files_failed = true,
+        }
+        let mut tasks_failed = false;
+        if tasks_asked {
+            match &look {
+                Some(l) if l.error.is_none() => {
+                    let parts = news_parts(l);
+                    let parts_empty = parts.is_empty();
+                    let text = if !parts.is_empty() {
+                        parts.join(", ")
+                    } else if l.tasks == 0 {
+                        tr("keine Aufgaben in deinen Kursen")
+                    } else {
+                        trf("nichts Neues · %@ Aufgaben geprüft", &[&l.tasks.to_string()])
+                    };
+                    let mut off: Vec<String> = l.off.iter().filter_map(|f| function_word(f)).collect();
+                    off.sort();
+                    off.dedup();
+                    if !(parts_empty && l.tasks == 0 && !off.is_empty()) {
+                        lines.push((Level::Good, format!("{}: {text}", tr("Abgaben und Neues"))));
+                    }
+                    if l.trouble.statuses > 0 {
+                        lines.push((Level::Warn, plural(l.trouble.statuses, "1 Aufgabe ließ sich nicht lesen, ihr Stand bleibt wie zuletzt.", "%@ Aufgaben ließen sich nicht lesen, ihr Stand bleibt wie zuletzt.")));
+                    }
+                    if l.trouble.notices {
+                        lines.push((Level::Warn, tr("Mitteilungen aus Moodle ließen sich nicht lesen.")));
+                    }
+                    if l.trouble.calendar {
+                        lines.push((Level::Warn, tr("Der Moodle-Kalender ließ sich nicht lesen.")));
+                    }
+                    if !off.is_empty() {
+                        lines.push((Level::Info, trf("Bei deinem Moodle nur im Browser möglich: %@", &[&off.join(", ")])));
+                    }
+                }
+                Some(l) => {
+                    tasks_failed = true;
+                    let e = l.error.clone().unwrap_or(Error::Offline);
+                    login |= e.needs_login();
+                    lines.push((Level::Warn, trf("Abgaben und Neues nicht geprüft: %@", &[&why(&e)])));
+                }
+                None => tasks_failed = true,
+            }
+        }
+        let warn = lines.iter().any(|(l, _)| *l == Level::Warn);
+        let everything_failed = files_failed && (tasks_failed || !tasks_asked);
+        let title = if everything_failed {
+            tr("Nicht aktualisiert")
+        } else if warn || files_failed || tasks_failed {
+            tr("Teilweise aktualisiert")
+        } else {
+            tr("Aktualisiert")
+        };
+        Report { at: chrono::Local::now().timestamp(), title, lines, login, retry: warn && !login }
+    }
+
+    fn report_card(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let report = self.report.as_ref()?;
+        let stamp = chrono::DateTime::from_timestamp(report.at, 0).map(|d| d.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_default();
+        let rows = report.lines.iter().map(|(level, text)| {
+            let (name, color) = match level {
+                Level::Good => ("check", t.green),
+                Level::Warn => ("circle-alert", t.orange),
+                Level::Info => ("info", t.secondary),
+            };
+            div().flex().items_start().gap(px(space::S)).child(div().flex_none().pt(px(space::XXS)).child(icon(name, iconsize::S, color))).child(div().flex_1().min_w_0().text_color(t.primary).child(text.clone()))
+        });
+        let action: Option<AnyElement> = if report.login {
+            Some(Button::new("moodle-report-login").small().primary().label(tr("Neu anmelden")).on_click(cx.listener(|p, _, _, cx| p.sign_in_again(cx))).into_any_element())
+        } else if report.retry {
+            Some(Button::new("moodle-report-retry").small().label(tr("Erneut versuchen")).on_click(cx.listener(|p, _, _, cx| p.refresh_all(cx))).into_any_element())
+        } else {
+            None
+        };
+        let close = div()
+            .id("moodle-report-x")
+            .flex_none()
+            .size(px(control::S))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(radius::INNER))
+            .soft(t.ink.opacity(tint::HOVER), radius::INNER)
+            .cursor_pointer()
+            .key_nav()
+            .tooltip(tip(tr("Schließen")))
+            .on_click(cx.listener(|p, _, _, cx| {
+                p.report = None;
+                cx.notify();
+            }))
+            .child(icon("x", iconsize::S, t.secondary));
+        Some(
+            div()
+                .id("moodle-report")
+                .flex_none()
+                .mx(px(space::XL))
+                .mb(px(space::M))
+                .px(px(space::M))
+                .py(px(space::S))
+                .rounded(px(radius::CONTROL))
+                .bg(t.ink.opacity(tint::QUIET_BOX))
+                .flex()
+                .items_start()
+                .gap(px(space::S))
+                .text_size(px(font::CALLOUT))
+                .child(
+                    div()
+                        .id("moodle-report-lines")
+                        .flex_1()
+                        .min_w_0()
+                        .max_h(px(metrics::REPORT_MAX))
+                        .overflow_y_scrollbar()
+                        .flex()
+                        .flex_col()
+                        .gap(px(space::XS))
+                        .child(div().flex().items_center().gap(px(space::XS)).font_weight(FontWeight::SEMIBOLD).text_color(t.primary).child(report.title.clone()).child(div().font_weight(FontWeight::NORMAL).text_color(t.tertiary).child(stamp)))
+                        .children(rows),
+                )
+                .children(action)
+                .child(close)
+                .into_any_element(),
+        )
     }
 
     fn rebuild(&mut self) {
@@ -748,7 +1063,7 @@ impl MoodlePage {
         });
         cx.spawn(async move |page, cx| {
             let result = task.await;
-            let _ = page.update(cx, |p, cx| {
+            match page.update(cx, |p, cx| {
                 p.setup.busy = false;
                 match result {
                     Ok(account) => {
@@ -758,6 +1073,7 @@ impl MoodlePage {
                         p.setup.rejected = false;
                         p.setup.attention = false;
                         p.problem = None;
+                        p.report = None;
                         p.listing = None;
                         p.update_targets(cx);
                         p.rebuild();
@@ -772,7 +1088,9 @@ impl MoodlePage {
                     }
                 }
                 cx.notify();
-            });
+            }) {
+                Ok(()) | Err(_) => {}
+            }
         })
         .detach();
         cx.notify();
@@ -784,6 +1102,8 @@ impl MoodlePage {
             b.cancel.store(true, Ordering::Relaxed);
         }
         self.cancel_refresh.store(true, Ordering::Relaxed);
+        self.updating = None;
+        self.report = None;
         let _ = account::forget();
         self.account = None;
         self.listing = None;
@@ -1280,7 +1600,7 @@ impl MoodlePage {
             .child(switch)
             .child(div().id("moodle-privacy").flex().items_start().gap(px(space::S)).tooltip(tip(privacy_tip)).child(icon("lock", iconsize::XS, t.tertiary).mt(px(space::XXS))).child(caption(privacy, t).flex_1().min_w_0()))
             .children(access);
-        div().id("moodle-setup").size_full().overflow_y_scroll().flex().flex_col().items_center().py(px(space::XXL)).px(px(space::L)).child(card).into_any_element()
+        div().id("moodle-setup").size_full().overflow_y_scrollbar().flex().flex_col().items_center().py(px(space::XXL)).px(px(space::L)).child(card).into_any_element()
     }
 
     fn place_button(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1310,7 +1630,7 @@ impl MoodlePage {
         let menu = Button::new("moodle-more").ghost().small().icon(menu_icon("ellipsis")).tooltip(tr("Mehr")).dropdown_menu(move |menu: PopupMenu, _, _| {
             let (a, b, c) = (me.clone(), me.clone(), me.clone());
             let menu = menu
-                .item(PopupMenuItem::new(tr("Aktualisieren")).icon(menu_icon("refresh-cw")).disabled(busy).on_click(move |_, _, cx| a.update(cx, Self::refresh)))
+                .item(PopupMenuItem::new(tr("Aktualisieren")).icon(menu_icon("refresh-cw")).disabled(busy).on_click(move |_, _, cx| a.update(cx, Self::refresh_all)))
                 .item(PopupMenuItem::new(tr("In Moodle öffnen")).icon(menu_icon("globe")).on_click(move |_, _, cx| b.read(cx).open_in_browser(None)))
                 .separator();
             let d = c.clone();
@@ -1318,10 +1638,21 @@ impl MoodlePage {
             let menu = menu.item(PopupMenuItem::new(if on { tr("Abgaben ausschalten") } else { tr("Abgaben einschalten") }).icon(menu_icon("file-up")).on_click(move |_, _, cx| d.update(cx, |p, cx| p.set_tasks(!on, cx)))).separator();
             Self::access_menu(menu, &c).item(PopupMenuItem::new(tr("Abmelden")).icon(menu_icon("log-out")).on_click(move |_, _, cx| c.update(cx, Self::sign_out)))
         });
+        let updating = self.updating.is_some();
+        let update = Button::new("moodle-refresh-all")
+            .small()
+            .icon(menu_icon("refresh-cw"))
+            .label(tr("Aktualisieren"))
+            .loading(updating)
+            .disabled(updating || busy)
+            .tooltip(format!("{}{}", tr("Moodle aktualisieren"), ShortcutAction::Refresh.hint()))
+            .on_click(cx.listener(|p, _, _, cx| p.refresh_all(cx)));
+        let report = self.report_card(t, cx);
         if self.part_shown() != Part::Files {
             let title = div().flex_1().min_w_0().text_size(px(font::TITLE)).font_weight(FontWeight::BOLD).child(tr("Moodle"));
-            let row = div().flex().items_center().gap(px(space::S)).child(title).child(self.segments(t, window, cx)).child(menu);
-            return div().flex_none().px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row).into_any_element();
+            let row = div().flex().items_center().gap(px(space::S)).child(title).child(self.segments(t, window, cx)).child(update).child(menu);
+            let head = div().flex_none().px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row);
+            return div().flex_none().flex().flex_col().child(head).children(report).into_any_element();
         }
         let line = |d: Div| d.flex().flex_wrap().items_center().gap_x(px(space::XS)).min_h(px(control::S)).text_size(px(font::CALLOUT)).text_color(t.secondary);
         let goes = |n: usize| if n == 1 { tr("kommt in") } else { tr("kommen in") };
@@ -1339,7 +1670,7 @@ impl MoodlePage {
             }
         };
         let loading = self.loading;
-        let retry = move |cx: &mut Context<Self>| Button::new("moodle-retry").small().label(tr("Erneut versuchen")).loading(loading).on_click(cx.listener(|p, _, _, cx| p.refresh(cx)));
+        let retry = move |cx: &mut Context<Self>| Button::new("moodle-retry").small().label(tr("Erneut versuchen")).loading(loading).on_click(cx.listener(|p, _, _, cx| p.refresh_all(cx)));
         let mut extra = None;
         let (subline, mut actions): (Div, Vec<AnyElement>) = if quiet {
             (line(div()), Vec::new())
@@ -1412,8 +1743,9 @@ impl MoodlePage {
         };
         let title = div().flex_1().min_w_0().text_size(px(font::TITLE)).font_weight(FontWeight::BOLD).child(tr("Moodle"));
         let segments = super::moodle_tasks::enabled().then(|| self.segments(t, window, cx));
-        let row = div().flex().items_center().gap(px(space::S)).child(title).children(actions).children(segments).child(menu);
-        div().flex_none().flex().flex_col().gap(px(space::XS)).px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row).child(subline).into_any_element()
+        let row = div().flex().items_center().gap(px(space::S)).child(title).children(actions).children(segments).child(update).child(menu);
+        let head = div().flex_none().flex().flex_col().gap(px(space::XS)).px(px(space::XL)).pt(px(space::XL)).pb(px(space::M)).child(row).child(subline);
+        div().flex_none().flex().flex_col().child(head).children(report).into_any_element()
     }
 
     fn set_tasks(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1473,7 +1805,6 @@ impl MoodlePage {
             (false, None) => String::new(),
         };
         let text = if detail.is_empty() { sitename } else if sitename.is_empty() { detail } else { format!("{sitename} · {detail}") };
-        let refresh = Button::new("moodle-refresh").ghost().xsmall().icon(menu_icon("refresh-cw")).loading(self.loading).disabled(self.loading || self.bulk.is_some()).tooltip(tr("Aktualisieren")).on_click(cx.listener(|p, _, _, cx| p.refresh(cx)));
         let toggle = (!empty && (self.got > 0 || self.show_got)).then(|| {
             let label = if self.show_got { tr("Bereits geladene ausblenden") } else { trf("Bereits geladene zeigen (%@)", &[&self.got.to_string()]) };
             div()
@@ -1504,7 +1835,6 @@ impl MoodlePage {
             .border_t_1()
             .border_color(t.separator)
             .child(caption(text, t).min_w_0().truncate())
-            .child(refresh)
             .child(div().flex_1())
             .children(toggle)
             .into_any_element()
@@ -1816,7 +2146,7 @@ impl MoodlePage {
         let button = Button::new("moodle-state-action").label(label).loading(self.loading).on_click(cx.listener(move |p, _, _, cx| match kind {
             Error::KeyInvalid => p.sign_in_again(cx),
             Error::Blocked => p.open_in_browser(None),
-            _ => p.refresh(cx),
+            _ => p.refresh_all(cx),
         }));
         Some(unavailable("cloud-off", title, text, t).child(div().pt(px(space::S)).child(button)).into_any_element())
     }
@@ -1886,12 +2216,12 @@ impl MoodlePage {
         let mut empty = false;
         let list: AnyElement = if listing.courses.is_empty() {
             empty = true;
-            let refresh = Button::new("moodle-empty-refresh").label(tr("Aktualisieren")).loading(self.loading).on_click(cx.listener(|p, _, _, cx| p.refresh(cx)));
+            let refresh = Button::new("moodle-empty-refresh").label(tr("Aktualisieren")).loading(self.loading || self.updating.is_some()).disabled(self.updating.is_some()).on_click(cx.listener(|p, _, _, cx| p.refresh_all(cx)));
             unavailable("graduation-cap", tr("In deinem Moodle sind noch keine Kurse."), tr("Sobald du in einem Kurs eingeschrieben bist, erscheinen seine Dateien hier."), t).child(div().pt(px(space::S)).child(refresh)).into_any_element()
         } else if !files_shown {
             empty = true;
             let got = self.got + self.done;
-            let refresh = Button::new("moodle-done-refresh").label(tr("Aktualisieren")).loading(self.loading).on_click(cx.listener(|p, _, _, cx| p.refresh(cx)));
+            let refresh = Button::new("moodle-done-refresh").label(tr("Aktualisieren")).loading(self.loading || self.updating.is_some()).disabled(self.updating.is_some()).on_click(cx.listener(|p, _, _, cx| p.refresh_all(cx)));
             let buttons = div().pt(px(space::S)).flex().flex_wrap().justify_center().gap(px(space::S)).child(refresh).when(got > 0, |d| d.child(Button::new("moodle-show-got-empty").ghost().label(trf("Bereits geladene zeigen (%@)", &[&got.to_string()])).on_click(cx.listener(|p, _, _, cx| p.toggle_got(cx)))));
             unavailable("circle-check", tr("Alles geladen."), tr("Neue Dateien aus Moodle erscheinen hier."), t).child(buttons).into_any_element()
         } else {
@@ -1903,7 +2233,7 @@ impl MoodlePage {
             let sort = Self::sort_default();
             let targets = self.targets.clone();
             let busy = self.bulk.is_some();
-            uniform_list("moodle-list", rows.len(), move |range, _, cx| {
+            let rows_list = uniform_list("moodle-list", rows.len(), move |range, _, cx| {
                 let t = Theme::get(cx);
                 range
                     .map(|i| {
@@ -1923,8 +2253,8 @@ impl MoodlePage {
             .track_scroll(&self.scroll)
             .size_full()
             .pt(px(space::XS))
-            .pb(px(space::XL))
-            .into_any_element()
+            .pb(px(space::XL));
+            div().relative().size_full().child(rows_list).vertical_scrollbar(&self.scroll).into_any_element()
         };
         (div().flex_1().min_h_0().flex().flex_col().children(notes).child(div().flex_1().min_h_0().child(list)).into_any_element(), empty)
     }

@@ -15,7 +15,8 @@ Rust/GPUI desktop study planner working on the user's plain folders. Losing user
 - Performance is a feature: frame p95 under 8.3 ms and max under 16.7 ms; at 20000 notes median within budget and no frame over 100 ms; no frames and near 0% CPU when idle. Measure with `app perf`; judge only the `perf` profile.
 - UI work is verified by using the running app, not by reading code.
 - Do not run `cargo fmt` or `rustfmt`: the repo is not rustfmt-formatted and it would rewrite thousands of hunks. Match the surrounding style.
-- No code comments. Doc comments only on public items, in the existing terse style.
+- No comments of any kind in new or changed code, doc comments (`///`, `//!`) included; the gate fails on them. Existing comments stay until the line is touched.
+- Never crash: no `unwrap`, `expect`, `panic!`, `unreachable!`, indexing or slicing that can panic, and no discarded `Result` (`let _ =`, `.ok();`). Handle the error or show it. The gate flags all of these on changed lines; tests may use them.
 - UI text is German source passed through `tr()`/`trf()`; add the English string to `assets/i18n/en.json` by editing only the new keys, never by rewriting the file. A test fails on missing keys.
 - Cross-platform crates never go into `target.cfg` sections. Linux and Windows are only verified by CI.
 - Never `git push`. No co-author lines. Before committing, search the diff for personal data; use the placeholders `Muster-M`, `Mueller-C`, `Beispiel`.

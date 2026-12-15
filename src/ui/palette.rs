@@ -146,7 +146,7 @@ fn commands(cx: &App) -> Vec<Command> {
                 }))
             };
             add(&moodle, tr("Alle neuen Dateien laden"), "cloud-download", None, on_page(super::moodle_page::MoodlePage::load_all_new));
-            add(&moodle, tr("Moodle aktualisieren"), "refresh-cw", None, on_page(super::moodle_page::MoodlePage::refresh));
+            add(&moodle, tr("Moodle aktualisieren"), "refresh-cw", keys(S::Refresh), on_page(super::moodle_page::MoodlePage::refresh_all));
             add(&moodle, tr("In Moodle öffnen"), "globe", None, on_page(|p, _| p.open_in_browser(None)));
             add(&moodle, tr("Bereits geladene Moodle-Dateien zeigen oder ausblenden"), "eye", None, on_page(super::moodle_page::MoodlePage::toggle_got));
             add(&moodle, tr("Neue Moodle-Dateien in die Inbox laden"), "inbox", None, on_page(|p, cx| p.set_place(false, cx)));

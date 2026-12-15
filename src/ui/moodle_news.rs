@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -197,7 +198,7 @@ impl Render for NewsView {
         let lib = state::lib(cx).read(cx);
         let unread = list.iter().filter(|n| !n.read).count();
         self.selected = self.selected.min(list.len() - 1);
-        let mut col = div().id("neues-list").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().py(px(space::S));
+        let mut col = div().id("neues-list").size_full().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().py(px(space::S));
         for (i, n) in list.iter().enumerate() {
             let place = lib.deadline_for_task(n.task).and_then(|id| lib.assignment(id)).and_then(|a| lib.module(a)).map(|m| (if m.name.trim().is_empty() { m.code.clone() } else { m.name.clone() }, t.palette(&m.color)));
             col = col.child(Self::row(n, i, i == self.selected, place, now, &t));
@@ -213,6 +214,6 @@ impl Render for NewsView {
                     .on_click(|_, _, cx| moodle_tasks::mark_all_read(cx)),
             )
         });
-        root.children(bar).child(col)
+        root.children(bar).child(div().relative().flex_1().min_h_0().child(col).vertical_scrollbar(&self.scroll))
     }
 }

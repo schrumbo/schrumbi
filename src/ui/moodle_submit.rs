@@ -9,6 +9,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1006,7 +1007,7 @@ impl SubmitView {
             return div().size_full().child(unavailable("circle-check", tr("Keine Abgaben"), tr("Aufgaben aus deinen Kursen erscheinen hier."), t).child(div().pt(px(space::S)).child(again))).into_any_element();
         }
         let rows = list(self.rows_state.clone(), cx.processor(|v, ix, _, cx| v.entry(ix, cx))).size_full();
-        div().id("abgaben-list").size_full().flex().flex_col().children(self.question.map(|c| self.question_box(c, t, cx))).child(div().flex_1().min_h_0().child(rows)).into_any_element()
+        div().id("abgaben-list").size_full().flex().flex_col().children(self.question.map(|c| self.question_box(c, t, cx))).child(div().relative().flex_1().min_h_0().child(rows).vertical_scrollbar(&self.rows_state)).into_any_element()
     }
 
     fn course_name(&self, course: i64, cx: &App) -> String {
@@ -1358,7 +1359,7 @@ impl SubmitView {
             .id("abgabe-detail")
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .child(div().px(px(space::XL)).py(px(space::L)).flex().flex_col().gap(px(space::L)).child(head).child(body));
         let drop = div()
             .id("abgabe-drop")

@@ -17,12 +17,23 @@ const FIRST_LOOK: Duration = Duration::from_secs(20);
 const EVERY: Duration = Duration::from_secs(30 * 60);
 const STALE: Duration = Duration::from_secs(5 * 60);
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub error: Option<Error>,
+    pub news: BTreeMap<assign::Kind, usize>,
+    pub tasks: usize,
+    pub off: Vec<String>,
+    pub trouble: assign::Trouble,
+}
+
 /// Moodle's assignments as last seen, the drafts kept for them, and the quiet checks in the background.
 pub struct Tasks {
     pub snapshot: Arc<Snapshot>,
     pub drafts: Drafts,
     pub checking: bool,
     pub problem: Option<Error>,
+    pub looks: u64,
+    pub look: Option<Look>,
     last: Option<Instant>,
     cancel: Arc<AtomicBool>,
     loaded: bool,
@@ -49,7 +60,7 @@ pub fn read<R>(cx: &App, f: impl FnOnce(&Tasks) -> R) -> R {
 
 /// Sets up the store and the rare background checks; they run only while the app runs.
 pub fn init(cx: &mut App) {
-    let tasks = cx.new(|_| Tasks { snapshot: Arc::new(Snapshot::default()), drafts: Drafts::default(), checking: false, problem: None, last: None, cancel: Arc::new(AtomicBool::new(false)), loaded: false, drafts_ready: false, generation: 0 });
+    let tasks = cx.new(|_| Tasks { snapshot: Arc::new(Snapshot::default()), drafts: Drafts::default(), checking: false, problem: None, looks: 0, look: None, last: None, cancel: Arc::new(AtomicBool::new(false)), loaded: false, drafts_ready: false, generation: 0 });
     cx.set_global(Store(tasks));
     if enabled() {
         load(cx);
@@ -197,10 +208,11 @@ pub fn freshen(cx: &mut App) {
 /// Asks Moodle what changed, off the UI thread. Never asks the person for anything: the university
 /// network starts only silently, and a problem waits on the Moodle page.
 pub fn check(full: bool, cx: &mut App) {
-    if !enabled() || read(cx, |t| t.checking) {
+    if !enabled() || (!full && read(cx, |t| t.checking)) {
         return;
     }
     let me = entity(cx);
+    me.read(cx).cancel.store(true, Ordering::Relaxed);
     let cancel = Arc::new(AtomicBool::new(false));
     let (old, generation) = me.update(cx, |t, cx| {
         t.checking = true;
@@ -218,6 +230,9 @@ pub fn check(full: bool, cx: &mut App) {
         let info = client.site_info()?;
         let courses: Vec<i64> = client.courses(info.user)?.into_iter().map(|c| c.id).collect();
         let fresh = client.snapshot(info.user, &courses, &old, full || old.fetched == 0, &stop)?;
+        if stop.load(Ordering::Relaxed) {
+            return Err(Error::Cancelled);
+        }
         assign::save_snapshot(&fresh);
         Ok::<_, Error>(fresh)
     });
@@ -231,6 +246,7 @@ pub fn check(full: bool, cx: &mut App) {
             let mut again = false;
             let changed = me.update(cx, |t, cx| {
                 t.checking = false;
+                let mut look = Look { error: None, news: BTreeMap::new(), tasks: 0, off: Vec::new(), trouble: assign::Trouble::default() };
                 let changed = match result {
                     Ok(_) if t.generation != generation => {
                         again = true;
@@ -240,18 +256,30 @@ pub fn check(full: bool, cx: &mut App) {
                     }
                     Ok(fresh) => {
                         t.problem = None;
+                        look.tasks = fresh.tasks.len();
+                        look.off = fresh.missing.iter().cloned().collect();
+                        look.trouble = fresh.trouble.clone();
                         let changed = *t.snapshot != fresh;
+                        if t.snapshot.fetched > 0 && t.snapshot.site == fresh.site {
+                            alerts = fresh.news.iter().filter(|n| !n.read && !t.snapshot.news.iter().any(|o| o.key == n.key)).cloned().collect();
+                        }
+                        let quiet = |n: &assign::News| matches!(n.kind, Some(assign::Kind::NewTask | assign::Kind::DueSoon | assign::Kind::Changed)) && state::read(cx, |l| l.moodle_quiet(n.task));
+                        for n in alerts.iter().filter(|n| !quiet(n)) {
+                            *look.news.entry(n.kind.unwrap_or(assign::Kind::Moodle)).or_default() += 1;
+                        }
                         if changed {
-                            if t.snapshot.fetched > 0 && t.snapshot.site == fresh.site {
-                                alerts = fresh.news.iter().filter(|n| !n.read && !t.snapshot.news.iter().any(|o| o.key == n.key)).cloned().collect();
-                            }
                             t.snapshot = Arc::new(fresh);
                         }
+                        t.look = Some(look);
+                        t.looks += 1;
                         changed
                     }
                     Err(Error::Cancelled) => false,
                     Err(e) => {
-                        t.problem = Some(e);
+                        t.problem = Some(e.clone());
+                        look.error = Some(e);
+                        t.look = Some(look);
+                        t.looks += 1;
                         false
                     }
                 };
@@ -270,7 +298,7 @@ pub fn check(full: bool, cx: &mut App) {
             }
             alert(alerts, cx);
             if again {
-                check(false, cx);
+                check(full, cx);
             }
         });
     })

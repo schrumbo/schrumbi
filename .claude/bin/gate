@@ -13,7 +13,10 @@ import traceback
 from pathlib import Path
 
 LINTS = [
-    "unwrap_used", "dbg_macro", "todo", "unimplemented", "string_slice",
+    "unwrap_used", "expect_used", "panic", "unreachable", "indexing_slicing", "get_unwrap",
+    "unwrap_in_result", "panic_in_result_fn", "let_underscore_must_use", "let_underscore_future",
+    "unused_result_ok", "map_err_ignore", "exit", "mem_forget",
+    "dbg_macro", "todo", "unimplemented", "string_slice",
     "semicolon_if_nothing_returned", "match_same_arms", "implicit_clone",
     "redundant_clone", "redundant_closure_for_method_calls", "manual_let_else",
     "map_unwrap_or", "needless_collect", "or_fun_call", "uninlined_format_args",
@@ -96,6 +99,7 @@ def clippy(scope):
     args = ["cargo", "clippy", "--all-targets", "--message-format=json", "--"]
     for lint in LINTS:
         args += ["-W", f"clippy::{lint}"]
+    args += ["-W", "unused_must_use"]
     run = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace")
     errors, warnings = [], []
     for row in run.stdout.splitlines():
@@ -215,7 +219,7 @@ def clickable_without_feedback(text, offset):
         return False
     body = " ".join(f".{n}{a}" for n, a in parts if n not in ("child", "children"))
     names = {n for n, _ in parts}
-    return not (names & {"soft", "soft_edge", "soft_row", "hover", "active"} or re.search(r"\.(soft|soft_edge|soft_row|hover|active)\(|hover_ring\(", body))
+    return not (names & {"soft", "soft_edge", "soft_clipped", "soft_row", "hover", "active"} or re.search(r"\.(soft|soft_edge|soft_clipped|soft_row|hover|active)\(|hover_ring\(", body))
 
 
 def ui_lint(scope):
@@ -244,6 +248,72 @@ def ui_lint(scope):
             if n in numbers and clickable_without_feedback(text, m.start()):
                 findings.append(f"{path}:{n}: clickable div without hover/press feedback, use .soft()")
     return findings
+
+
+def comment_spans(text):
+    spans = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            spans.append((i, j))
+            i = j
+        elif text.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif text.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            spans.append((i, j))
+            i = j
+        elif c == '"' or (c in "rb" and re.match(r'b?r(#*)"', text[i:i + 40]) and not (i and (text[i - 1].isalnum() or text[i - 1] == "_"))):
+            m = re.match(r'b?r(#*)"', text[i:i + 40]) if c in "rb" else None
+            if m:
+                end = text.find('"' + m[1], i + m.end())
+                i = n if end < 0 else end + 1 + len(m[1])
+            else:
+                i += 1
+                while i < n and text[i] != '"':
+                    i += 2 if text[i] == "\\" else 1
+                i += 1
+        elif c == "'":
+            m = re.match(r"'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^\\'])'", text[i:i + 14])
+            i += m.end() if m else 1
+        else:
+            i += 1
+    return spans
+
+
+def comment_lint(scope):
+    findings = []
+    for path, numbers in sorted(scope.items()):
+        if not path.endswith(".rs") or not os.path.exists(path):
+            continue
+        text = open(path, encoding="utf-8").read()
+        starts = [0] + [m.end() for m in re.finditer("\n", text)]
+        import bisect
+        for a, b in comment_spans(text):
+            first = bisect.bisect_right(starts, a)
+            last = bisect.bisect_right(starts, max(a, b - 1))
+            hit = sorted(set(range(first, last + 1)) & numbers)
+            if hit:
+                findings.append(f"{path}:{hit[0]}: comment, comments of any kind are forbidden")
+    return findings
+
+
+def comment_count():
+    total = 0
+    for path in Path("src").rglob("*.rs"):
+        text = path.read_text(encoding="utf-8")
+        total += len(comment_spans(text))
+    return total
 
 
 def deep():
@@ -316,7 +386,7 @@ def hook(data):
             if failed:
                 save(session, state)
                 emit(decision="block", reason="Gate failed. Fix the cause:\n" + cap(failed + warnings))
-            findings = warnings + ui_lint(scope)
+            findings = warnings + ui_lint(scope) + comment_lint(scope)
             state["green"] = tree
             if findings:
                 save(session, state)
@@ -345,6 +415,9 @@ def mark(data):
 
 
 def cli(args):
+    if args.comments:
+        print(comment_count())
+        return 0
     if args.lint_all:
         scope = {}
         for path in Path("src/ui").rglob("*.rs"):
@@ -359,7 +432,7 @@ def cli(args):
         failed = list(errors)
         if not errors:
             failed += tests()
-        findings = warnings + ui_lint(scope)
+        findings = warnings + ui_lint(scope) + comment_lint(scope)
         if args.deep:
             findings += deep()
     if failed or findings:
@@ -380,6 +453,7 @@ def main():
     parser.add_argument("--mark", action="store_true")
     parser.add_argument("--lint-all", action="store_true")
     parser.add_argument("--count", action="store_true")
+    parser.add_argument("--comments", action="store_true")
     args = parser.parse_args()
     try:
         os.chdir(git("rev-parse", "--show-toplevel"))

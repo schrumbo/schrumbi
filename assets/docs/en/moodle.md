@@ -38,8 +38,22 @@ The list only shows what you don't have yet, by course and newest first. When a 
 - Click the module name on a course to change the link or remove it ({ui:Zuordnung aufheben}).
 - Schrumbi never overwrites: if a file with that name is already there, the new one gets a number.
 - A download is one step you can undo.
-- At the bottom it says when Schrumbi last looked; the arrow next to it checks right away.
+- At the bottom it says when Schrumbi last looked.
 - Download, refresh, where new files go, “show already downloaded” and sign out are also in the command palette under “Moodle”.
+
+## Refresh
+
+{ui:Aktualisieren} at the top asks Moodle for everything right away: files and, if switched on, assignments and news. {key:refresh} does the same. Afterwards a box says what came of it.
+
+````example Result
+Updated · 14:32
+Files: 3 new files
+Assignments and news: 1 new assignment, 1 new grade
+````
+
+- If something fails, the box says what and why, for example a course Moodle does not hand out right now, or that your Moodle only allows something in the browser. What was there before stays.
+- If the sign-in has expired, the box offers {ui:Neu anmelden}.
+- Even without a click Schrumbi looks every half hour while the app runs.
 
 ## Already Downloaded
 

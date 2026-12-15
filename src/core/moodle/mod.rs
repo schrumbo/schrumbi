@@ -358,19 +358,21 @@ pub fn version_name(name: &str, modified: i64) -> String {
     if ext.is_empty() { format!("{stem} ({date})") } else { format!("{stem} ({date}).{ext}") }
 }
 
-/// The files of a course from `core_course_get_contents`: files of resources and folders, nothing else.
 pub fn parse_contents(course: i64, v: &Value) -> Vec<RemoteFile> {
     let mut out = Vec::new();
     for section in v.as_array().into_iter().flatten() {
         let section_name = text(section, "name");
         for m in section.get("modules").and_then(Value::as_array).into_iter().flatten() {
             let kind = text(m, "modname");
-            if !matches!(kind.as_str(), "resource" | "folder") {
+            if matches!(kind.as_str(), "" | "page" | "scorm" | "imscp" | "label" | "url" | "lti") {
                 continue;
             }
             for c in m.get("contents").and_then(Value::as_array).into_iter().flatten() {
                 let (raw_name, url) = (text(c, "filename"), text(c, "fileurl"));
                 if text(c, "type") != "file" || raw_name.trim().is_empty() || url.is_empty() {
+                    continue;
+                }
+                if kind == "book" && text(c, "mimetype") == "text/html" {
                     continue;
                 }
                 out.push(RemoteFile {
@@ -404,6 +406,8 @@ pub struct Listing {
     pub files: Vec<RemoteFile>,
     /// Courses whose files could not be read this time.
     pub missed: Vec<i64>,
+    #[serde(skip)]
+    pub missed_why: std::collections::BTreeMap<i64, Error>,
 }
 
 /// Whether a driven instance or a test must not reach this Moodle, whatever way it takes.
@@ -555,13 +559,17 @@ impl Client {
         }
         let mut files = Vec::new();
         let mut missed = Vec::new();
+        let mut missed_why = std::collections::BTreeMap::new();
         for (course, r) in results {
             match r {
                 Ok(list) => files.extend(list),
-                Err(_) => missed.push(course),
+                Err(e) => {
+                    missed.push(course);
+                    missed_why.insert(course, e);
+                }
             }
         }
-        Ok(Listing { site: self.site.address(), sitename: info.sitename, fetched: chrono::Utc::now().timestamp(), courses, files, missed })
+        Ok(Listing { site: self.site.address(), sitename: info.sitename, fetched: chrono::Utc::now().timestamp(), courses, files, missed, missed_why })
     }
 
     /// The address that hands out a file to this key; `None` for a file on another server, which never gets the key.
@@ -671,7 +679,7 @@ pub fn course_url(site: &Site, course: i64) -> String {
 
 /// The Moodle page of the activity holding `file`, which opens in the browser without the key.
 pub fn activity_url(site: &Site, file: &RemoteFile) -> String {
-    if file.module > 0 && matches!(file.kind.as_str(), "resource" | "folder") { site.url(&format!("/mod/{}/view.php?id={}", file.kind, file.module)) } else { course_url(site, file.course) }
+    if file.module > 0 && !file.kind.is_empty() && file.kind.chars().all(|c| c.is_ascii_alphanumeric()) { site.url(&format!("/mod/{}/view.php?id={}", file.kind, file.module)) } else { course_url(site, file.course) }
 }
 
 fn cache_file() -> Option<PathBuf> {

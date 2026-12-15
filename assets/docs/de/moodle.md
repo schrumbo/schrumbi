@@ -38,8 +38,22 @@ Die Liste zeigt nur, was du noch nicht hast, nach Kurs und neueste zuerst. Hat e
 - Ein Klick auf den Modulnamen am Kurs ändert die Zuordnung oder hebt sie auf ({ui:Zuordnung aufheben}).
 - Schrumbi überschreibt nie: liegt schon eine Datei mit dem Namen da, bekommt die neue eine Nummer.
 - Ein Laden ist ein Schritt, den du rückgängig machen kannst.
-- Unten steht, wann Schrumbi zuletzt nachgesehen hat; der Pfeil daneben prüft sofort.
+- Unten steht, wann Schrumbi zuletzt nachgesehen hat.
 - Laden, Aktualisieren, der Ort für neue Dateien, „Bereits geladene zeigen“ und Abmelden gibt es auch in der Befehlspalette unter „Moodle“.
+
+## Aktualisieren
+
+{ui:Aktualisieren} oben fragt Moodle sofort nach allem: Dateien und, wenn eingeschaltet, Abgaben und Neues. {key:refresh} macht dasselbe. Danach sagt ein Kasten, was dabei herauskam.
+
+````example Ergebnis
+Aktualisiert · 14:32
+Dateien: 3 neue Dateien
+Abgaben und Neues: 1 neue Aufgabe, 1 neue Note
+````
+
+- Klappt etwas nicht, steht dort, was und warum, zum Beispiel ein Kurs, den Moodle gerade nicht herausgibt, oder dass dein Moodle etwas nur im Browser erlaubt. Der Stand von vorhin bleibt dann erhalten.
+- Ist die Anmeldung abgelaufen, bietet der Kasten {ui:Neu anmelden} an.
+- Auch ohne Klick schaut Schrumbi alle halbe Stunde nach, solange die App läuft.
 
 ## Schon geladen
 
