@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -91,7 +92,7 @@ impl RenderOnce for Formula {
         let copy = format!("$$\n{}\n$$", self.source.trim());
         let hidden = HighlightStyle { fade_out: Some(1.), ..Default::default() };
         let source = super::selectable::selectable(("md-math-text", self.id), copy.clone(), vec![(0..copy.len(), hidden)], self.id, t.accent.opacity(0.3)).stretch().on_text_click(self.click);
-        div().id(("md-math", self.id)).w_full().overflow_x_scroll().flex().justify_center().py(px(space::XS)).child(div().relative().child(body).child(div().absolute().top_0().left_0().size_full().child(source)))
+        div().w_full().overflow_x_scrollbar().id(("md-math", self.id)).flex().justify_center().py(px(space::XS)).child(div().relative().child(body).child(div().absolute().top_0().left_0().size_full().child(source)))
     }
 }
 
@@ -200,7 +201,7 @@ fn open_large(image: Arc<Image>, w: f32, h: f32, window: &mut Window, cx: &mut A
     use gpui_kit::component::WindowExt;
     window.open_dialog(cx, move |d, _, _| {
         let image = image.clone();
-        d.w(px(900.)).p_0().child(div().id("diagram-large").max_h(px(560.)).overflow_scroll().p(px(space::L)).flex().justify_center().child(img(image).w(px(w * 1.4)).h(px(h * 1.4)).flex_none()))
+        d.w(px(900.)).p_0().child(div().max_h(px(560.)).overflow_scrollbar().id("diagram-large").p(px(space::L)).flex().justify_center().child(img(image).w(px(w * 1.4)).h(px(h * 1.4)).flex_none()))
     });
 }
 
@@ -363,7 +364,7 @@ impl RenderOnce for BaseBlock {
                     let sample = self.sample;
                     div().id(("base-row", (self.id as usize) * 1000 + i)).flex().border_t_1().border_color(t.separator).when(!sample, |d| d.cursor_pointer().soft(hover, 0.)).on_click(move |_, _, cx| if !sample { act(cx, |l| l.open_file(&open)) }).children(row.cells.iter().map(|(_, v)| div().flex_1().min_w_0().truncate().px(px(space::S)).py(px(space::XS)).text_size(px(font::CALLOUT)).child(v.display())))
                 });
-                div().id(("base-scroll", self.id)).max_h(px(400.)).overflow_y_scroll().child(head).children(lines).into_any_element()
+                div().max_h(px(400.)).overflow_y_scrollbar().id(("base-scroll", self.id)).child(head).children(lines).into_any_element()
             }
         };
         grouped(&t).child(body)

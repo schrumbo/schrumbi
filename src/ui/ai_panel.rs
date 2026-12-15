@@ -13,6 +13,7 @@ use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -2483,9 +2484,9 @@ impl Render for AiPanel {
             self.sync_list(cx);
         }
         let body = if empty {
-            div().id("ai-stream").flex_1().min_h_0().overflow_y_scroll().child(self.empty(cx, &t)).into_any_element()
+            div().id("ai-stream").flex_1().min_h_0().overflow_y_scrollbar().child(self.empty(cx, &t)).into_any_element()
         } else {
-            div().flex_1().min_h_0().child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()).into_any_element()
+            div().relative().flex_1().min_h_0().child(list(self.list.clone(), cx.processor(|this, ix, _, cx| this.row(ix, cx))).size_full()).vertical_scrollbar(&self.list).into_any_element()
         };
         let header = self.header(cx, &t);
         let composer = self.composer(cx, &t);

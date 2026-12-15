@@ -650,15 +650,14 @@ impl BaseView {
                     let count = table.rows.len();
                     let shared = Rc::new(table.clone());
                     let entity = me.clone();
-                    uniform_list("base-rows", count, move |range, _, cx| {
+                    let rows = uniform_list("base-rows", count, move |range, _, cx| {
                         let t = Theme::get(cx);
                         let shared = shared.clone();
                         entity.read(cx).table_rows(&shared, range, entity.clone(), &t)
                     })
                     .track_scroll(&self.list)
-                    .flex_1()
-                    .min_h_0()
-                    .into_any_element()
+                    .size_full();
+                    div().relative().flex_1().min_h_0().child(rows).vertical_scrollbar(&self.list).into_any_element()
                 };
                 div().id("base-hscroll").size_full().overflow_x_scrollbar().child(div().h_full().min_w(px(width)).flex().flex_col().child(head).child(rows)).into_any_element()
             }

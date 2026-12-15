@@ -7,6 +7,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, DropdownMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::Sizable;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -1270,15 +1271,15 @@ impl Render for NotesPage {
         } else {
             let count = rows.len();
             let (list, list_me) = (rows.clone(), me.clone());
-            uniform_list("explorer-list", count, move |range, _, cx| {
+            let tree = uniform_list("explorer-list", count, move |range, _, cx| {
                 let t = Theme::get(cx);
                 let active = state::read(cx, |l| l.active_document.clone());
                 let page = list_me.read(cx);
                 range.map(|i| page.line(&list[i], i, active.as_ref(), &list_me, &t)).collect::<Vec<_>>()
             })
             .track_scroll(&self.list_scroll)
-            .size_full()
-            .into_any_element()
+            .size_full();
+            div().relative().size_full().child(tree).vertical_scrollbar(&self.list_scroll).into_any_element()
         };
         let _ = active;
         let accent = t.accent;

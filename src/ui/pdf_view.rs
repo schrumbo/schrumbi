@@ -605,6 +605,7 @@ pub struct PdfView {
     mark_scroll: UniformListScrollHandle,
     mark_focus: Option<u64>,
     hit_list: UniformListScrollHandle,
+    outline_scroll: UniformListScrollHandle,
     search_progress: usize,
     search_active: bool,
     search_input: Option<Entity<InputState>>,
@@ -789,6 +790,7 @@ impl PdfView {
             mark_scroll: UniformListScrollHandle::new(),
             mark_focus: None,
             hit_list: UniformListScrollHandle::new(),
+            outline_scroll: UniformListScrollHandle::new(),
             search_progress: 0,
             search_active: false,
             search_input: None,
@@ -3222,7 +3224,8 @@ impl PdfView {
             return unavailable("list", tr("Kein Inhaltsverzeichnis"), tr("Diese Datei enthält keine Lesezeichen."), t).into_any_element();
         }
         let count = self.meta.outline.len();
-        uniform_list(
+        let handle = self.outline_scroll.clone();
+        let list = uniform_list(
             "pdf-outline",
             count,
             cx.processor(|this, range: Range<usize>, _, cx| {
@@ -3260,8 +3263,9 @@ impl PdfView {
                     .collect()
             }),
         )
-        .size_full()
-        .into_any_element()
+        .track_scroll(&handle)
+        .size_full();
+        div().relative().size_full().child(list).vertical_scrollbar(&handle).into_any_element()
     }
 
     fn search_panel(&mut self, cx: &mut Context<Self>, t: &Theme) -> Div {

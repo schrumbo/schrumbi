@@ -9,6 +9,7 @@ use std::time::Duration;
 use chrono::{Local, NaiveDate};
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -1044,7 +1045,7 @@ fn change_box(id: u64, preview: &Preview, t: &Theme) -> Option<AnyElement> {
     if preview.lines.is_empty() && preview.hidden == 0 && preview.full.is_none() {
         return None;
     }
-    let mut lines = div().id(("ai-ask-lines", id)).max_h(px(CARD_SCROLL)).overflow_y_scroll().flex().flex_col().gap(px(space::XXS)).font_family(Theme::mono_family()).text_size(px(font::CAPTION)).text_color(t.secondary);
+    let mut lines = div().max_h(px(CARD_SCROLL)).overflow_y_scrollbar().id(("ai-ask-lines", id)).flex().flex_col().gap(px(space::XXS)).font_family(Theme::mono_family()).text_size(px(font::CAPTION)).text_color(t.secondary);
     for line in &preview.lines {
         lines = lines.child(div().child(if tools::has_link(line) { line.clone() } else { shortened(line) }));
     }
@@ -1087,7 +1088,7 @@ pub fn ask_body(group: &[Waiting], cx: &App, t: &Theme) -> Option<Div> {
     let key = group_key(first);
     let open = cx.try_global::<Ai>().is_some_and(|ai| ai.open_groups.contains(&key));
     let ids: Vec<u64> = group.iter().map(|w| w.id).collect();
-    let mut rows = div().id(("ai-group-rows", first.id)).max_h(px(CARD_SCROLL)).overflow_y_scroll().flex().flex_col().gap(px(space::XS));
+    let mut rows = div().max_h(px(CARD_SCROLL)).overflow_y_scrollbar().id(("ai-group-rows", first.id)).flex().flex_col().gap(px(space::XS));
     for w in group {
         let id = w.id;
         let row = div().flex().items_center().gap(px(space::S)).child(div().flex_1().min_w_0().text_size(px(font::CALLOUT)).child(w.preview.title.clone()));

@@ -2828,7 +2828,7 @@ impl Settings {
             }
             col = col.child(section(Some(g.label()), None, rows, t));
         }
-        let scroller = div().id("sc-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.page).p(px(space::XL));
+        let scroller = div().id("sc-scroll").size_full().overflow_y_scroll().track_scroll(&self.page).p(px(space::XL));
         if !shown {
             let filter_field = self.filter.clone();
             col = col.child(
@@ -2837,7 +2837,7 @@ impl Settings {
                     .child(Button::new("sc-clear-filter").label(tr("Filter zurücksetzen")).on_click(cx.listener(move |_, _, window, cx| filter_field.update(cx, |f, cx| f.set_value("", window, cx))))),
             );
         }
-        div().size_full().flex().flex_col().child(header).child(scroller.child(col))
+        div().size_full().flex().flex_col().child(header).child(div().relative().flex_1().min_h_0().child(scroller.child(col)).vertical_scrollbar(&self.page))
     }
 
     fn record_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) {
@@ -2924,13 +2924,13 @@ impl Render for Settings {
         let page = self.page.clone();
         let body: AnyElement = match (config, self.tab) {
             _ if searching => self.search_results(&t, cx),
-            (_, Tab::Notes) => div().id("notes-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.notes(window, cx, &t)).into_any_element(),
-            (_, Tab::Cards) => div().id("cards-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.cards_tab(&t)).into_any_element(),
-            (_, Tab::Sync) => div().id("sync-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.sync_tab(cx, &t)).into_any_element(),
-            (_, Tab::Ai) => div().id("ai-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.ai_tab(window, cx, &t)).into_any_element(),
+            (_, Tab::Notes) => div().relative().size_full().child(div().id("notes-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.notes(window, cx, &t))).vertical_scrollbar(&page).into_any_element(),
+            (_, Tab::Cards) => div().relative().size_full().child(div().id("cards-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.cards_tab(&t))).vertical_scrollbar(&page).into_any_element(),
+            (_, Tab::Sync) => div().relative().size_full().child(div().id("sync-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.sync_tab(cx, &t))).vertical_scrollbar(&page).into_any_element(),
+            (_, Tab::Ai) => div().relative().size_full().child(div().id("ai-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.ai_tab(window, cx, &t))).vertical_scrollbar(&page).into_any_element(),
             (_, Tab::Shortcuts) => self.shortcuts(&t, window, cx).into_any_element(),
             (None, _) => unavailable("folder", tr("Kein Ordner gewählt"), tr("Wähle zuerst im Hauptfenster deinen Studienordner."), &t).into_any_element(),
-            (Some(c), Tab::General) => div().id("general-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.general(&c, window, cx, &t)).into_any_element(),
+            (Some(c), Tab::General) => div().relative().size_full().child(div().id("general-scroll").size_full().overflow_y_scroll().track_scroll(&page).p(px(space::XL)).child(self.general(&c, window, cx, &t))).vertical_scrollbar(&page).into_any_element(),
             (Some(c), Tab::Semester) => self.semesters(&c, window, cx, &t).into_any_element(),
             (Some(c), Tab::Modules) => self.modules(&c, window, cx, &t).into_any_element(),
         };

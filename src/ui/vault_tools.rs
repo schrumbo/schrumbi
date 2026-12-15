@@ -272,7 +272,7 @@ impl Render for Slides {
                 }
                 cx.stop_propagation();
             }))
-            .child(div().id("slide-body").flex_1().min_h_0().overflow_y_scroll().flex().justify_center().child(div().w_full().max_w(px(860.)).px(px(space::XXL)).py(px(space::XXL)).text_size(px(font::TITLE2)).child(shown)))
+            .child(div().id("slide-body").flex_1().min_h_0().overflow_y_scrollbar().flex().justify_center().child(div().w_full().max_w(px(860.)).px(px(space::XXL)).py(px(space::XXL)).text_size(px(font::TITLE2)).child(shown)))
             .child(div().flex_none().px(px(space::L)).py(px(space::S)).flex().justify_between().child(caption(tr("Esc beendet"), &t)).child(caption(trf("%@ / %@", &[&(self.at + 1).to_string(), &total.to_string()]), &t).font_features(tabular())))
     }
 }

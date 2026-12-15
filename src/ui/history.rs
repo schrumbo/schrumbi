@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::diff::{Diff, DiffFile, DiffHunkSeparator, DiffMode, DiffState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -307,7 +308,7 @@ impl Render for VersionList {
             .id("version-list")
             .track_focus(&self.focus)
             .size_full()
-            .overflow_y_scroll()
+            .overflow_y_scrollbar()
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| match e.keystroke.key.as_str() {
                 "up" => s.step(false, cx),
                 "down" => s.step(true, cx),
