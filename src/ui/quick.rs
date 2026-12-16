@@ -231,7 +231,7 @@ impl Render for QuickAdd {
                     .flex()
                     .items_center()
                     .gap(px(space::S))
-                    .child(div().flex_1().child(caption(hint, &t)))
+                    .child(div().flex_1().min_w_0().child(caption(hint, &t)))
                     .child(Button::new("qa-cancel").label(tr("Abbrechen")).on_click(move |_, _, cx| cancel.update(cx, |_, cx| cx.emit(Dismissed))))
                     .child(Button::new("qa-add").primary().label(tr("Hinzufügen")).disabled(!can_add).on_click(move |_, _, cx| add.update(cx, |q, cx| q.add(cx)))),
             )

@@ -759,17 +759,17 @@ impl RenderOnce for Button {
                         Size::Size(size) => this.px(size * 0.2),
                         Size::XSmall => this.h_5().px_1().when(self.compact, |this| this.min_w_5()),
                         Size::Small => this
-                            .h_6()
-                            .px_2()
-                            .when(self.compact, |this| this.min_w_6().px_1p5()),
-                        Size::Medium => this
-                            .h_8()
+                            .h(gpui::px(28.))
                             .px_2p5()
-                            .when(self.compact, |this| this.min_w_8().px_2()),
+                            .when(self.compact, |this| this.min_w(gpui::px(28.)).px_1p5()),
+                        Size::Medium => this
+                            .h(gpui::px(28.))
+                            .px_2p5()
+                            .when(self.compact, |this| this.min_w(gpui::px(28.)).px_2()),
                         Size::Large => this
-                            .h_8()
+                            .h(gpui::px(28.))
                             .px_3()
-                            .when(self.compact, |this| this.min_w_8().px_2()),
+                            .when(self.compact, |this| this.min_w(gpui::px(28.)).px_2()),
                     }
                 }
             })

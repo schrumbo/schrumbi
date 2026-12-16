@@ -47,7 +47,7 @@ def snapshot():
 
 
 def changed_lines(a, b):
-    out = git("diff", "-U0", a, b, "--", "*.rs")
+    out = git("diff", "-U0", a, b, "--", "*.rs", ":!vendor")
     lines, path = {}, None
     for row in out.splitlines():
         if row.startswith("+++ "):
@@ -63,7 +63,7 @@ def churn(a, b, *paths):
     if a == b:
         return 0
     total = 0
-    for row in git("diff", "--numstat", a, b, "--", *paths).splitlines():
+    for row in git("diff", "--numstat", a, b, "--", *paths, ":!vendor").splitlines():
         added, removed, _ = row.split("\t", 2)
         if added != "-":
             total += int(added) + int(removed)
