@@ -10,6 +10,8 @@ use agent_client_protocol::{Agent, Client, ConnectTo};
 use futures::future::Either;
 use serde_json::Value;
 
+use super::claude_rules::{Mode, Verdict};
+
 /// The name under which the agent sees the tools Schrumbi hands it with each session.
 pub const OWN_SERVER: &str = "schrumbi-app";
 
@@ -20,6 +22,7 @@ pub struct Policy {
     pub allow_execute: bool,
     /// The agent writes files only through the client (`fs/write_text_file`), as Claude's adapter does; any other agent's own edits are refused.
     pub client_edits: bool,
+    pub trust: Option<super::claude_rules::Trust>,
 }
 
 /// How a permission request of the agent is answered.
@@ -218,10 +221,17 @@ const SHELLS: [&str; 4] = ["Bash", "PowerShell", "shell", "execute"];
 pub fn decide(request: &RequestPermissionRequest, policy: &Policy) -> Decision {
     let call = &request.tool_call;
     let name = call.fields.name.as_deref().unwrap_or_default();
+    let kind = call.fields.kind.map_or_else(|| if SHELLS.contains(&name) { Kind::Execute } else { Kind::Other }, kind_of);
+    let trusted = trusted(request, name, kind, policy);
+    if trusted == Some(Decision::Reject) {
+        return Decision::Reject;
+    }
     if is_own_tool(name) || own_server_meta(call.meta.as_ref()) {
         return Decision::Allow;
     }
-    let kind = call.fields.kind.map(kind_of).unwrap_or(if SHELLS.contains(&name) { Kind::Execute } else { Kind::Other });
+    if let Some(decision) = trusted {
+        return decision;
+    }
     match kind {
         Kind::Execute if policy.allow_execute => Decision::Ask,
         Kind::Execute | Kind::Delete | Kind::Move => Decision::Reject,
@@ -233,6 +243,23 @@ pub fn decide(request: &RequestPermissionRequest, policy: &Policy) -> Decision {
             if known && places.iter().all(|p| inside(&policy.root, &policy.root.join(p)) && !hidden_in(&policy.root, &policy.root.join(p))) { Decision::Allow } else { Decision::Ask }
         }
         _ => Decision::Ask,
+    }
+}
+
+fn trusted(request: &RequestPermissionRequest, name: &str, kind: Kind, policy: &Policy) -> Option<Decision> {
+    let trust = policy.trust.as_ref()?;
+    let call = &request.tool_call;
+    let places: Vec<PathBuf> = call.fields.locations.as_deref().unwrap_or_default().iter().map(|l| l.path.clone()).collect();
+    let input = call.fields.raw_input.as_ref();
+    match trust.verdict(&policy.root, name, kind, input, &places)? {
+        Verdict::Deny => Some(Decision::Reject),
+        Verdict::Ask => Some(Decision::Ask),
+        Verdict::Allow => {
+            let mut named = places;
+            named.extend(named_paths(input));
+            let held = named.iter().all(|p| inside(&policy.root, &policy.root.join(p)) && !hidden_in(&policy.root, &policy.root.join(p)));
+            (trust.mode == Mode::Bypass || held).then_some(Decision::Allow)
+        }
     }
 }
 

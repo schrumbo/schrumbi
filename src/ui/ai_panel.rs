@@ -657,7 +657,9 @@ impl AiPanel {
             let (args, env) = agents::server_command(&id);
             McpServerStdio::new(acp::OWN_SERVER, exe).args(args).env(env.into_iter().map(|(k, v)| EnvVariable::new(k, v)).collect())
         });
-        let setup = acp::Setup { cwd: root.clone(), mcp, meta: launch.claude.then(|| agents::claude_meta(p.allow_execute)), modes: launch.modes.clone(), require_mode: launch.require_mode, policy: acp::Policy { root: root.clone(), allow_execute: p.allow_execute, client_edits: launch.claude } };
+        let trust = (launch.claude && p.follow_claude).then(crate::core::ai::claude_rules::Trust::load);
+        let shell = p.allow_execute || trust.as_ref().is_some_and(crate::core::ai::claude_rules::Trust::shell_allowed);
+        let setup = acp::Setup { cwd: root.clone(), mcp, meta: launch.claude.then(|| agents::claude_meta(shell)), modes: launch.modes.clone(), require_mode: launch.require_mode, policy: acp::Policy { root: root.clone(), allow_execute: p.allow_execute, client_edits: launch.claude, trust } };
         let (program, args) = crate::core::ai::guard::wrap(&launch.program, &launch.args).unwrap_or_else(|| (launch.program.clone(), launch.args.clone()));
         let mut env = launch.env.clone();
         if let Some(path) = detect::child_path() {
@@ -1100,7 +1102,8 @@ impl AiPanel {
                 return;
             }
         };
-        let answer = if granted {
+        let root = state::read(cx, |l| l.root.clone()).unwrap_or_default();
+        let answer = if granted || ai::trusted_edit(&root, Some(&path)) {
             let (tx, rx) = async_channel::bounded(1);
             let _ = tx.try_send(Answer::Allow);
             rx
@@ -1195,7 +1198,7 @@ impl AiPanel {
                 }
             }
         }
-        let shell_off = !prefs::with(|p| p.ai.allow_execute);
+        let shell_off = !prefs::with(|p| p.ai.allow_execute) && !ai::trusted_shell();
         let mut touched = Vec::new();
         for (at, item) in self.items.iter_mut().enumerate() {
             if let Item::Tool(t) = item

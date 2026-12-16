@@ -84,6 +84,7 @@ pub struct AiPrefs {
     pub toolbar_button: bool,
     /// The agent may run shell commands in the study folder.
     pub allow_execute: bool,
+    pub follow_claude: bool,
     /// Edits by the agent open the file and scroll to the change.
     pub follow_edits: bool,
     /// Minutes without a message before an agent process ends.
@@ -100,7 +101,7 @@ pub struct AiPrefs {
 
 impl Default for AiPrefs {
     fn default() -> Self {
-        Self { enabled: true, toolbar_button: true, allow_execute: false, follow_edits: false, idle_minutes: 30, agent: String::new(), custom_command: String::new(), column_open: false, width: None }
+        Self { enabled: true, toolbar_button: true, allow_execute: false, follow_claude: true, follow_edits: false, idle_minutes: 30, agent: String::new(), custom_command: String::new(), column_open: false, width: None }
     }
 }
 

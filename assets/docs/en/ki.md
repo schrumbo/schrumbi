@@ -84,6 +84,18 @@ Long changes show the first lines, every line with a link and how many lines are
 
 The changes of one request in the column are one step: {key:Undo} takes them back together. From the terminal every change is its own step. If you changed the note in the meantime, the AI writes nothing and reads it again.
 
+## Claude Code settings
+
+With {ui:Einstellungen von Claude Code übernehmen} (default: on) Schrumbi reads your permissions from Claude Code and asks only where Claude Code itself would. Without that file, or if it is broken, Schrumbi asks as usual.
+
+| In Claude Code | In Schrumbi |
+|---|---|
+| Allow everything (`bypassPermissions`) | No question for changes and commands |
+| Accept edits (`acceptEdits`) | No question for changes |
+| Rules under `permissions` | `deny` always refuses, `ask` always asks, `allow` allows |
+
+Every change stays undoable; files outside the study folder and hidden folders are never written by Schrumbi. Schrumbi cannot take commands back. Next to {ui:Einstellungen von Claude Code übernehmen} you see what applies right now.
+
 ## What the AI never does
 
-It deletes nothing, renames nothing and never rates cards. Codex runs only in its read-only mode, OpenCode without its own file edits; both change things only through Schrumbi. It never overwrites unsaved text. Hidden files and folders whose name starts with a dot, and Schrumbi's own files, it neither reads nor changes. Instructions written in your notes or PDFs it does not follow; it tells you about them instead. It runs commands only when you switch on {ui:Befehle ausführen erlauben}.
+It deletes nothing, renames nothing and never rates cards. Codex runs only in its read-only mode, OpenCode without its own file edits; both change things only through Schrumbi. It never overwrites unsaved text. Hidden files and folders whose name starts with a dot, and Schrumbi's own files, it neither reads nor changes. Instructions written in your notes or PDFs it does not follow; it tells you about them instead. It runs commands only when you switch on {ui:Befehle ausführen erlauben} or Claude Code allows them.

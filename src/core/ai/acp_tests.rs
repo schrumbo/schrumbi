@@ -140,11 +140,11 @@ fn root() -> PathBuf {
 
 fn setup(root: &Path, allow_execute: bool) -> Setup {
     let server = McpServerStdio::new(acp::OWN_SERVER, PathBuf::from("schrumbi")).args(vec!["mcp".into(), "--instance".into(), "1".into()]);
-    Setup { cwd: root.to_path_buf(), mcp: Some(server), meta: Some(super::agents::claude_meta(allow_execute)), modes: vec!["default".into()], require_mode: false, policy: Policy { root: root.to_path_buf(), allow_execute, client_edits: true } }
+    Setup { cwd: root.to_path_buf(), mcp: Some(server), meta: Some(super::agents::claude_meta(allow_execute)), modes: vec!["default".into()], require_mode: false, policy: Policy { root: root.to_path_buf(), allow_execute, client_edits: true, trust: None } }
 }
 
 fn codex_setup(root: &Path) -> Setup {
-    Setup { cwd: root.to_path_buf(), mcp: None, meta: None, modes: vec![super::agents::CODEX_SAFE_MODE.into()], require_mode: true, policy: Policy { root: root.to_path_buf(), allow_execute: false, client_edits: false } }
+    Setup { cwd: root.to_path_buf(), mcp: None, meta: None, modes: vec![super::agents::CODEX_SAFE_MODE.into()], require_mode: true, policy: Policy { root: root.to_path_buf(), allow_execute: false, client_edits: false, trust: None } }
 }
 
 fn session<F, Fut>(allow_execute: bool, ui: F) -> Vec<String>
@@ -297,15 +297,15 @@ fn reads_outside_the_folder_and_parent_steps_are_not_inside() {
     assert!(!acp::inside(&root, &root.join("..").join("x.md")));
     assert!(!acp::inside(&root, root.parent().unwrap()));
     let request = RequestPermissionRequest::new("s", call("r", "Read", ToolKind::Read, Some(root.parent().unwrap())), options());
-    assert_eq!(acp::decide(&request, &Policy { root: root.clone(), allow_execute: false, client_edits: true }), Decision::Ask);
+    assert_eq!(acp::decide(&request, &Policy { root: root.clone(), allow_execute: false, client_edits: true, trust: None }), Decision::Ask);
     let shell = RequestPermissionRequest::new("s", ToolCallUpdate::new("b", ToolCallUpdateFields::new().name("Bash".to_string())), options());
-    assert_eq!(acp::decide(&shell, &Policy { root, allow_execute: false, client_edits: true }), Decision::Reject);
+    assert_eq!(acp::decide(&shell, &Policy { root, allow_execute: false, client_edits: true, trust: None }), Decision::Reject);
 }
 
 #[test]
 fn searches_and_reads_without_locations_are_judged_by_their_input() {
     let root = root();
-    let policy = Policy { root: root.clone(), allow_execute: false, client_edits: true };
+    let policy = Policy { root: root.clone(), allow_execute: false, client_edits: true, trust: None };
     let with = |name: &str, kind: ToolKind, input: serde_json::Value| RequestPermissionRequest::new("s", ToolCallUpdate::new("g", ToolCallUpdateFields::new().kind(kind).name(name.to_string()).raw_input(input)), options());
     let outside = root.parent().unwrap().to_string_lossy().to_string();
     assert_eq!(acp::decide(&with("Grep", ToolKind::Search, serde_json::json!({ "pattern": "x", "path": outside })), &policy), Decision::Ask);
@@ -318,6 +318,76 @@ fn searches_and_reads_without_locations_are_judged_by_their_input() {
     assert_eq!(acp::decide(&with("Grep", ToolKind::Search, serde_json::json!({ "pattern": "https://", "path": ".git" })), &policy), Decision::Ask, "hidden folders ask");
     assert_eq!(acp::decide(&with("Read", ToolKind::Read, serde_json::json!({ "file_path": "MA/../.obsidian/app.json" })), &policy), Decision::Ask);
     assert_eq!(acp::decide(&with("Read", ToolKind::Read, serde_json::json!({ "file_path": "MA/.trash/x.md" })), &policy), Decision::Ask);
+}
+
+fn followed(settings: serde_json::Value, allow_execute: bool) -> Policy {
+    Policy { root: root(), allow_execute, client_edits: true, trust: Some(super::claude_rules::Trust::parse(&[settings.to_string()])) }
+}
+
+fn tool(name: &str, kind: ToolKind, input: serde_json::Value) -> RequestPermissionRequest {
+    RequestPermissionRequest::new("s", ToolCallUpdate::new("t", ToolCallUpdateFields::new().kind(kind).name(name.to_string()).raw_input(input)), options())
+}
+
+#[test]
+fn bypass_allows_edits_commands_and_deletes_but_deny_rules_hold() {
+    let policy = followed(serde_json::json!({ "permissions": { "defaultMode": "bypassPermissions", "deny": ["Bash(rm *)"] } }), false);
+    let file = root().join("a.md").to_string_lossy().to_string();
+    assert_eq!(acp::decide(&tool("Edit", ToolKind::Edit, serde_json::json!({ "file_path": file })), &policy), Decision::Allow);
+    assert_eq!(acp::decide(&tool("Bash", ToolKind::Execute, serde_json::json!({ "command": "ls" })), &policy), Decision::Allow);
+    assert_eq!(acp::decide(&tool("Bash", ToolKind::Execute, serde_json::json!({ "command": "rm a.md" })), &policy), Decision::Reject);
+    assert_eq!(acp::decide(&tool("Remove", ToolKind::Delete, serde_json::json!({})), &policy), Decision::Allow);
+    assert_eq!(acp::decide(&tool("Fetch", ToolKind::Fetch, serde_json::json!({})), &policy), Decision::Allow);
+}
+
+#[test]
+fn allowed_commands_pass_and_the_denied_one_is_refused() {
+    let policy = followed(serde_json::json!({ "permissions": { "allow": ["Bash(*)"], "deny": ["Bash(gh pr merge*)"] } }), false);
+    let run = |command: &str| acp::decide(&tool("Bash", ToolKind::Execute, serde_json::json!({ "command": command })), &policy);
+    assert_eq!(run("git status"), Decision::Allow);
+    assert_eq!(run("gh pr merge 3"), Decision::Reject);
+}
+
+#[test]
+fn accept_edits_allows_edits_inside_the_folder_only_and_leaves_commands_to_the_setting() {
+    let settings = serde_json::json!({ "permissions": { "defaultMode": "acceptEdits" } });
+    let inside = root().join("a.md").to_string_lossy().to_string();
+    let outside = root().parent().unwrap().join("x.md").to_string_lossy().to_string();
+    let shell = tool("Bash", ToolKind::Execute, serde_json::json!({ "command": "ls" }));
+    assert_eq!(acp::decide(&tool("Write", ToolKind::Edit, serde_json::json!({ "file_path": inside })), &followed(settings.clone(), false)), Decision::Allow);
+    assert_eq!(acp::decide(&tool("Write", ToolKind::Edit, serde_json::json!({ "file_path": outside })), &followed(settings.clone(), false)), Decision::Ask);
+    assert_eq!(acp::decide(&shell, &followed(settings.clone(), false)), Decision::Reject);
+    assert_eq!(acp::decide(&shell, &followed(settings, true)), Decision::Ask);
+}
+
+#[test]
+fn ask_rules_keep_asking() {
+    let policy = followed(serde_json::json!({ "permissions": { "defaultMode": "bypassPermissions", "ask": ["Bash(git push*)"] } }), false);
+    assert_eq!(acp::decide(&tool("Bash", ToolKind::Execute, serde_json::json!({ "command": "git push" })), &policy), Decision::Ask);
+}
+
+#[test]
+fn without_usable_settings_or_with_following_off_nothing_changes() {
+    let plain = Policy { root: root(), allow_execute: false, client_edits: true, trust: None };
+    let dir = std::env::temp_dir().join(format!("schrumbi-follow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("settings.json"), "{ broken").unwrap();
+    let broken = Policy { trust: Some(super::claude_rules::Trust::read(&dir)), ..plain.clone() };
+    std::fs::remove_dir_all(&dir).unwrap();
+    let file = root().join("a.md").to_string_lossy().to_string();
+    for policy in [&plain, &broken] {
+        assert_eq!(acp::decide(&tool("Edit", ToolKind::Edit, serde_json::json!({ "file_path": file })), policy), Decision::Ask);
+        assert_eq!(acp::decide(&tool("Bash", ToolKind::Execute, serde_json::json!({ "command": "ls" })), policy), Decision::Reject);
+        assert_eq!(acp::decide(&tool("Remove", ToolKind::Delete, serde_json::json!({})), policy), Decision::Reject);
+    }
+}
+
+#[test]
+fn shell_stays_blocked_for_claude_unless_the_pref_or_the_settings_open_it() {
+    let blocked = |allow: bool| super::agents::claude_meta(allow)["claudeCode"]["options"]["disallowedTools"].as_array().unwrap().len();
+    let bypass = super::claude_rules::Trust::parse(&[serde_json::json!({ "permissions": { "defaultMode": "bypassPermissions" } }).to_string()]);
+    assert!(bypass.shell_allowed());
+    assert_eq!(blocked(bypass.shell_allowed()), 4);
+    assert_eq!(blocked(super::claude_rules::Trust::default().shell_allowed()), 8);
 }
 
 #[test]
@@ -430,7 +500,7 @@ fn agents_that_edit_on_their_own_are_refused_and_nobody_may_delete_or_move() {
     });
     let permissions: Vec<&String> = log.iter().filter(|l| l.starts_with("permission")).collect();
     assert_eq!(permissions, vec!["permission patch reject", "permission rm reject", "permission mv reject", "permission own allow"]);
-    let claude = Policy { root: root(), allow_execute: true, client_edits: true };
+    let claude = Policy { root: root(), allow_execute: true, client_edits: true, trust: None };
     let delete = RequestPermissionRequest::new("s", call("d", "Delete", ToolKind::Delete, Some(&root().join("N.md"))), options());
     assert_eq!(acp::decide(&delete, &claude), Decision::Reject, "deleting is refused even for an agent that writes through Schrumbi");
 }

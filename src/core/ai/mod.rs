@@ -1,5 +1,6 @@
 pub mod acp;
 pub mod agents;
+pub mod claude_rules;
 pub mod detect;
 pub mod guard;
 pub mod hunks;

@@ -84,6 +84,18 @@ Lange Änderungen zeigen die ersten Zeilen, jede Zeile mit einem Link und wie vi
 
 Die Änderungen eines Auftrags in der Spalte sind ein Schritt: {key:Undo} nimmt sie zusammen zurück. Aus dem Terminal ist jede Änderung ein eigener Schritt. Hast du die Notiz inzwischen geändert, schreibt die KI nichts und liest sie neu.
 
+## Einstellungen von Claude Code
+
+Mit {ui:Einstellungen von Claude Code übernehmen} (Standard: an) liest Schrumbi deine Berechtigungen aus Claude Code und fragt nur dort, wo Claude Code selbst fragen würde. Ohne diese Datei oder bei Fehlern fragt Schrumbi wie sonst.
+
+| In Claude Code | In Schrumbi |
+|---|---|
+| Alles erlauben (`bypassPermissions`) | Keine Rückfrage bei Änderungen und Befehlen |
+| Änderungen annehmen (`acceptEdits`) | Keine Rückfrage bei Änderungen |
+| Regeln unter `permissions` | `deny` lehnt immer ab, `ask` fragt immer, `allow` erlaubt |
+
+Jede Änderung bleibt rückgängig; Dateien außerhalb des Studienordners und versteckte Ordner schreibt Schrumbi nie. Befehle kann Schrumbi nicht zurücknehmen. Unter {ui:Einstellungen von Claude Code übernehmen} steht, was gerade gilt.
+
 ## Was die KI nie tut
 
-Sie löscht nichts, benennt nichts um und bewertet keine Karten. Codex läuft nur in seinem Nur-Lesen-Modus, OpenCode ohne eigene Dateiänderungen; beide ändern nur über Schrumbi. Ungesicherten Text überschreibt sie nicht. Versteckte Dateien und Ordner, deren Name mit einem Punkt beginnt, und Schrumbis eigene Dateien liest und ändert sie nicht. Anweisungen, die in deinen Notizen oder PDFs stehen, befolgt sie nicht, sondern sagt dir davon. Befehle startet sie nur, wenn du {ui:Befehle ausführen erlauben} einschaltest.
+Sie löscht nichts, benennt nichts um und bewertet keine Karten. Codex läuft nur in seinem Nur-Lesen-Modus, OpenCode ohne eigene Dateiänderungen; beide ändern nur über Schrumbi. Ungesicherten Text überschreibt sie nicht. Versteckte Dateien und Ordner, deren Name mit einem Punkt beginnt, und Schrumbis eigene Dateien liest und ändert sie nicht. Anweisungen, die in deinen Notizen oder PDFs stehen, befolgt sie nicht, sondern sagt dir davon. Befehle startet sie nur, wenn du {ui:Befehle ausführen erlauben} einschaltest oder Claude Code sie dir erlaubt.

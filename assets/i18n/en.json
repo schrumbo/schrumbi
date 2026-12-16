@@ -2328,7 +2328,7 @@
   "Öffnet die Anmeldung bei ChatGPT im Terminal": "Opens the ChatGPT sign-in in the terminal",
   "Anmeldung prüfen": "Check sign-in",
   "Der KI-Assistent beantwortet Fragen zu deinen Notizen, PDFs und Fristen und schlägt Änderungen vor, die du erst bestätigst. Du brauchst ein Konto bei Claude oder ChatGPT.": "The AI assistant answers questions about your notes, PDFs and deadlines and suggests changes you confirm first. You need an account with Claude or ChatGPT.",
-  "Riskant: Ein Befehl kann Dateien ändern, ohne dass Schrumbi es rückgängig machen kann. Die KI fragt vor jedem Befehl.": "Risky: a command can change files in ways Schrumbi cannot undo. The AI asks before every command.",
+  "Riskant: Ein Befehl kann Dateien ändern, ohne dass Schrumbi es rückgängig machen kann. Die KI fragt vor jedem Befehl, außer Claude Code erlaubt ihn schon.": "Risky: a command can change files in ways Schrumbi cannot undo. The AI asks before every command unless Claude Code already allows it.",
   "Für Fortgeschrittene": "Advanced",
   "Claude verbinden": "Connect Claude",
   "Danach kann jedes Claude oder Codex, das du in deinem Studienordner startest, deine Notizen, PDFs und Fristen lesen, solange Schrumbi läuft. Jede Änderung fragt hier zuerst.": "After this, every Claude or Codex you start in your study folder can read your notes, PDFs and deadlines while Schrumbi runs. Every change asks here first.",
@@ -2691,5 +2691,11 @@
   "Abgaben und Neues nicht geprüft: %@": "Assignments and news not checked: %@",
   "Nicht aktualisiert": "Not updated",
   "Teilweise aktualisiert": "Partly updated",
-  "Aktualisiert": "Updated"
+  "Aktualisiert": "Updated",
+  "Einstellungen von Claude Code übernehmen": "Follow Claude Code's settings",
+  "Nutzt die Berechtigungen aus deinen Claude-Code-Einstellungen": "Uses the permissions from your Claude Code settings",
+  "Erlaubt Claude Code etwas oder fragt es nicht nach, fragt Schrumbi dort auch weniger. Alle Änderungen bleiben rückgängig.": "If Claude Code allows something or does not ask, Schrumbi asks less there too. All changes stay undoable.",
+  "Claude Code: alles erlaubt": "Claude Code: everything allowed",
+  "Claude Code: Änderungen erlaubt": "Claude Code: changes allowed",
+  "Claude Code: fragt": "Claude Code: asks"
 }

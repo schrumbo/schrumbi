@@ -18,6 +18,7 @@ use super::motion::Soft;
 use super::state::{self, act};
 use super::theme::{Theme, control, font, iconsize, radius, space};
 use super::widgets::*;
+use crate::core::ai::claude_rules::Trust;
 use crate::core::ai::detect::{self, Agent};
 use crate::core::ai::instance::{self, Instance};
 use crate::core::ai::prompts::Flow;
@@ -855,7 +856,8 @@ async fn run(session: &str, name: &str, args: &Value, alive: &AtomicBool, cx: &m
         }
         let preview = cx.update(|cx| state::read(cx, |l| tools::preview(l, name, args)))?;
         let scope = cx.update(|cx| scope_of(session, name, args, cx));
-        if !cx.update(|cx| scope.as_ref().is_some_and(|s| allowed_today(s, cx))) {
+        let root = cx.update(|cx| state::read(cx, |l| l.root.clone()).unwrap_or_default());
+        if !trusted_edit(&root, None) && !cx.update(|cx| scope.as_ref().is_some_and(|s| allowed_today(s, cx))) {
             let terminal = cx.update(|cx| !cx.global::<Ai>().turns.is_bounded(session));
             let (id, answer) = cx.update(|cx| ask_for(session, name, scope, terminal, preview, cx));
             let mut reply = Box::pin(answer.recv());
@@ -951,6 +953,14 @@ fn follow_root(cx: &mut App) {
         server.root = root.clone();
         let _ = instance::write(&Instance { pid: std::process::id(), port: server.port, token: server.token.clone(), root, started: server.started });
     }
+}
+
+pub fn trusted_edit(root: &std::path::Path, path: Option<&std::path::Path>) -> bool {
+    prefs::with(|p| p.ai.follow_claude) && Trust::load().allows_edit(root, path)
+}
+
+pub fn trusted_shell() -> bool {
+    prefs::with(|p| p.ai.follow_claude) && Trust::load().shell_allowed()
 }
 
 fn allowed_today(scope: &Scope, cx: &App) -> bool {

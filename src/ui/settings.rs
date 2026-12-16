@@ -244,6 +244,7 @@ const SEARCHABLE: &[(&str, Tab)] = &[
     ("Sitzung beenden nach", Tab::Ai),
     ("Eigener Befehl", Tab::Ai),
     ("Befehle ausführen erlauben", Tab::Ai),
+    ("Einstellungen von Claude Code übernehmen", Tab::Ai),
     ("Lernen", Tab::Cards),
     ("Erinnerungsziel", Tab::Cards),
     ("Neue Karten pro Tag", Tab::Cards),
@@ -2337,9 +2338,34 @@ impl Settings {
         if !ai::active() {
             return sections;
         }
+        let follow = prefs.follow_claude;
+        let state = (follow && chosen == Some(Runner::Known(Agent::Claude))).then(|| {
+            use crate::core::ai::claude_rules::{Level, Trust};
+            caption(
+                match Trust::load().level() {
+                    Level::Everything => tr("Claude Code: alles erlaubt"),
+                    Level::Edits => tr("Claude Code: Änderungen erlaubt"),
+                    Level::Asks => tr("Claude Code: fragt"),
+                },
+                t,
+            )
+        });
+        let follow_control = div().flex().items_center().gap(px(space::M)).children(state).child(
+            Switch::new("ai-follow-claude").checked(follow).tooltip(tr("Nutzt die Berechtigungen aus deinen Claude-Code-Einstellungen")).on_click(|v, _, cx| {
+                let v = *v;
+                prefs::update(|p| p.ai.follow_claude = v);
+                cx.refresh_windows();
+            }),
+        );
         sections = sections.child(section(
             None,
-            Some(tr("Riskant: Ein Befehl kann Dateien ändern, ohne dass Schrumbi es rückgängig machen kann. Die KI fragt vor jedem Befehl.")),
+            Some(tr("Erlaubt Claude Code etwas oder fragt es nicht nach, fragt Schrumbi dort auch weniger. Alle Änderungen bleiben rückgängig.")),
+            vec![row(tr("Einstellungen von Claude Code übernehmen"), follow_control, t)],
+            t,
+        ));
+        sections = sections.child(section(
+            None,
+            Some(tr("Riskant: Ein Befehl kann Dateien ändern, ohne dass Schrumbi es rückgängig machen kann. Die KI fragt vor jedem Befehl, außer Claude Code erlaubt ihn schon.")),
             vec![row(tr("Befehle ausführen erlauben"), Switch::new("ai-execute").checked(prefs.allow_execute).on_click(|v, _, cx| {
                 let v = *v;
                 prefs::update(|p| p.ai.allow_execute = v);
