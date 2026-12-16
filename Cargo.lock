@@ -8270,7 +8270,7 @@ dependencies = [
 
 [[package]]
 name = "schrumbi"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
