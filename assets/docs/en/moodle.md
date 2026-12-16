@@ -90,13 +90,14 @@ Moodle due dates are often just placeholders. So Schrumbi only warns in red once
 
 | Action | Effect |
 |---|---|
-| {ui:Entfällt} in the right-click menu or the {ui:Mehr} menu | nothing to hand in, no warning; {ui:Wieder offen} brings it back |
+| {ui:Entfällt · nichts abzugeben} at the end of the row (on hover), in the right-click menu or the {ui:Mehr} menu | nothing to hand in, no warning; {ui:Wieder offen} brings it back |
 | {ui:Eigene Frist…} or drag the entry to a day | your date counts, Moodle's stays next to it |
 | {ui:Fristen dieses Kurses} → {ui:Nur als Hinweis} | the course's deadlines are optional and disappear once they pass |
 | {ui:Fristen dieses Kurses} → {ui:Nicht einplanen} | deadlines show only here under {ui:Abgaben} |
 
 - If Moodle changes a due date you set your own date for, yours stays. Schrumbi shows the change with {ui:Übernehmen} and ×.
 - Assignments without a due date show under {ui:Ohne Frist}. With your own date they join the planner.
+- Handed in, graded and skipped assignments are under {ui:Vorbei (%@)}, the most recently handed in or graded first. Collapsed, you see the three newest. Right after handing in, the assignment stays in its place until you choose another.
 - If a course often has nothing to hand in, Schrumbi asks once at the top of the list. × never asks again.
 
 ### Hand In

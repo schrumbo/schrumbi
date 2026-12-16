@@ -90,13 +90,14 @@ Moodle-Fristen sind oft nur Platzhalter. Deshalb warnt Schrumbi erst rot, wenn d
 
 | Aktion | Wirkung |
 |---|---|
-| {ui:Entfällt} im Rechtsklick oder im Menü {ui:Mehr} | nichts abzugeben, keine Warnung; {ui:Wieder offen} holt sie zurück |
+| {ui:Entfällt · nichts abzugeben} am Zeilenende (beim Darüberfahren), im Rechtsklick oder im Menü {ui:Mehr} | nichts abzugeben, keine Warnung; {ui:Wieder offen} holt sie zurück |
 | {ui:Eigene Frist…} oder Eintrag auf einen Tag ziehen | dein Datum gilt, das von Moodle steht daneben |
 | {ui:Fristen dieses Kurses} → {ui:Nur als Hinweis} | Fristen des Kurses sind optional und verschwinden, wenn sie vorbei sind |
 | {ui:Fristen dieses Kurses} → {ui:Nicht einplanen} | Fristen stehen nur hier unter {ui:Abgaben} |
 
 - Ändert Moodle eine Frist, für die du ein eigenes Datum hast, bleibt deins. Schrumbi zeigt die Änderung mit {ui:Übernehmen} und ×.
 - Aufgaben ohne Frist stehen unter {ui:Ohne Frist}. Mit einer eigenen Frist kommen sie in die Planung.
+- Abgegebene, bewertete und entfallene Aufgaben stehen unter {ui:Vorbei (%@)}, die zuletzt abgegebene oder bewertete zuerst. Zugeklappt siehst du die drei neuesten. Gerade abgegeben bleibt die Aufgabe an ihrem Platz, bis du eine andere wählst.
 - Ist in einem Kurs oft nichts abzugeben, fragt Schrumbi einmal oben in der Liste. × fragt nie wieder.
 
 ### Abgeben

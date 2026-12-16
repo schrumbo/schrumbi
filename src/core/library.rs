@@ -2331,6 +2331,16 @@ impl Library {
         out
     }
 
+    pub fn moodle_skipped_at(&self) -> HashMap<i64, i64> {
+        let Some(snapshot) = self.moodle.as_ref() else { return HashMap::new() };
+        self.state
+            .overrides
+            .iter()
+            .filter(|(_, o)| o.status == Status::Skipped)
+            .filter_map(|(id, o)| Some((self.moodle_ids.get(id).copied().filter(|t| snapshot.task(*t).is_some())?, o.date.timestamp())))
+            .collect()
+    }
+
     /// Whether news about an assignment's date may stay quiet: it was skipped, or its course counts as a hint or is off
     /// and the user did not take it up.
     pub fn moodle_quiet(&self, task: i64) -> bool {

@@ -31,6 +31,7 @@ use crate::core::moodle::{Client, Error, Site};
 
 const SUGGESTED: usize = 3;
 const NAMED: usize = 5;
+const DONE_PEEK: usize = 3;
 
 /// A file of a submission dragged to another place in the list.
 #[derive(Clone)]
@@ -76,6 +77,7 @@ struct Item {
     group: Group,
     skipped: bool,
     own: bool,
+    at: i64,
 }
 
 type Marks = HashMap<i64, (bool, Option<i64>)>;
@@ -87,9 +89,9 @@ enum Entry {
     Row(Item, String, Option<String>),
 }
 
-type Rows = (Arc<Snapshot>, (bool, i64, u64, usize), std::rc::Rc<Vec<Entry>>);
+type Rows = (Arc<Snapshot>, (bool, i64, u64, usize, Option<(i64, Group)>), std::rc::Rc<Vec<Entry>>);
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Group {
     Week,
     Later,
@@ -103,6 +105,8 @@ pub struct SubmitView {
     selected: Option<i64>,
     detail: bool,
     done_open: bool,
+    pinned: Option<(i64, Group)>,
+    groups: HashMap<i64, Group>,
     statement_open: bool,
     editing: HashSet<i64>,
     text: Entity<TextareaState>,
@@ -282,7 +286,7 @@ fn client() -> Result<Client, Error> {
 
 const STALE_AFTER: i64 = 14 * 86400;
 
-fn items(snapshot: &Snapshot, now: i64, marks: &Marks) -> Vec<Item> {
+fn items(snapshot: &Snapshot, now: i64, marks: &Marks, skipped_at: &HashMap<i64, i64>, pin: Option<(i64, Group)>) -> Vec<Item> {
     let week = now + 7 * 86400;
     let mut out: Vec<Item> = snapshot
         .tasks
@@ -304,14 +308,44 @@ fn items(snapshot: &Snapshot, now: i64, marks: &Marks) -> Vec<Item> {
             } else {
                 Group::Later
             };
-            Item { id: t.id, phase, late, due, group, skipped, own: own.is_some() }
+            let handed = status.map(|s| s.modified.max(s.feedback.as_ref().map_or(0, |f| f.at))).filter(|at| *at > 0 && matches!(phase, Phase::Submitted | Phase::Graded));
+            let at = if skipped { skipped_at.get(&t.id).copied().filter(|at| *at > 0) } else { handed }.unwrap_or(due);
+            Item { id: t.id, phase, late, due, group, skipped, own: own.is_some(), at }
         })
         .collect();
+    if let Some((id, group)) = pin
+        && let Some(item) = out.iter_mut().find(|i| i.id == id && i.group == Group::Done && !i.skipped)
+    {
+        item.group = group;
+    }
     out.sort_by(|a, b| {
-        let key = |i: &Item| (i.group, if i.group == Group::Done { -i.due } else if i.due == 0 { i64::MAX } else { i.due });
+        let key = |i: &Item| (i.group, if i.group == Group::Done { -i.at } else if i.due == 0 { i64::MAX } else { i.due });
         key(a).cmp(&key(b))
     });
     out
+}
+
+fn pin_after(before: &HashMap<i64, Group>, now: &[Item], selected: Option<i64>) -> Option<(i64, Group)> {
+    let id = selected?;
+    let item = now.iter().find(|i| i.id == id && i.group == Group::Done && !i.skipped)?;
+    before.get(&id).copied().filter(|g| *g != Group::Done).map(|g| (item.id, g))
+}
+
+fn peek(all: Vec<Item>, open: bool) -> Vec<Item> {
+    let mut done = 0;
+    all.into_iter()
+        .filter(|i| {
+            if i.group != Group::Done || open {
+                return true;
+            }
+            done += 1;
+            done <= DONE_PEEK
+        })
+        .collect()
+}
+
+fn marks_of(cx: &App) -> (Marks, HashMap<i64, i64>) {
+    state::read(cx, |l| (l.moodle_marks(), l.moodle_skipped_at()))
 }
 
 impl SubmitView {
@@ -337,6 +371,8 @@ impl SubmitView {
             selected: None,
             detail: false,
             done_open: false,
+            pinned: None,
+            groups: HashMap::new(),
             statement_open: false,
             editing: HashSet::new(),
             text,
@@ -391,9 +427,17 @@ impl SubmitView {
             self.detail = false;
         }
         if self.selected.is_none() {
-            let now = chrono::Utc::now().timestamp();
-            let marks = state::read(cx, crate::core::library::Library::moodle_marks);
-            self.selected = items(&snapshot, now, &marks).first().filter(|i| i.group != Group::Done).map(|i| i.id);
+            self.pinned = None;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let (marks, skipped_at) = marks_of(cx);
+        let natural = items(&snapshot, now, &marks, &skipped_at, None);
+        if let Some(pin) = pin_after(&self.groups, &natural, self.selected) {
+            self.pinned = Some(pin);
+        }
+        self.groups = natural.iter().map(|i| (i.id, i.group)).collect();
+        if self.selected.is_none() {
+            self.selected = natural.first().filter(|i| i.group != Group::Done).map(|i| i.id);
         }
         self.load_text(cx);
         cx.notify();
@@ -473,6 +517,9 @@ impl SubmitView {
                 }
             }
             self.selected = id;
+            if self.pinned.is_some_and(|(p, _)| Some(p) != id) {
+                self.pinned = None;
+            }
             self.statement_open = false;
             self.load_text(cx);
             self.pending_comment = Some(id.and_then(|i| self.comments_typed.remove(&i)).unwrap_or_default());
@@ -928,8 +975,8 @@ impl SubmitView {
     pub fn step(&mut self, down: bool, cx: &mut Context<Self>) {
         let snapshot = self.snapshot(cx);
         let now = chrono::Utc::now().timestamp();
-        let marks = state::read(cx, crate::core::library::Library::moodle_marks);
-        let shown: Vec<i64> = items(&snapshot, now, &marks).into_iter().filter(|i| i.group != Group::Done || self.done_open).map(|i| i.id).collect();
+        let (marks, skipped_at) = marks_of(cx);
+        let shown: Vec<i64> = peek(items(&snapshot, now, &marks, &skipped_at, self.pinned), self.done_open).into_iter().map(|i| i.id).collect();
         if shown.is_empty() {
             return;
         }
@@ -966,7 +1013,7 @@ impl SubmitView {
     }
 
     fn entries(&mut self, snapshot: &Arc<Snapshot>, now: i64, cx: &mut Context<Self>) -> std::rc::Rc<Vec<Entry>> {
-        let key = (self.done_open, now / 3600, state::lib(cx).read(cx).revision, self.courses.len());
+        let key = (self.done_open, now / 3600, state::lib(cx).read(cx).revision, self.courses.len(), self.pinned);
         if let Some((s, k, rows)) = &self.rows
             && Arc::ptr_eq(s, snapshot)
             && *k == key
@@ -974,16 +1021,20 @@ impl SubmitView {
             return rows.clone();
         }
         let lib = state::lib(cx).read(cx);
-        let all = items(snapshot, now, &lib.moodle_marks());
+        let all = items(snapshot, now, &lib.moodle_marks(), &lib.moodle_skipped_at(), self.pinned);
         self.question = lib.course_question();
         let done = all.iter().filter(|i| i.group == Group::Done).count();
         let mut out = Vec::with_capacity(all.len() + 3);
         let mut last: Option<Group> = None;
+        let mut peeked = 0;
         for item in all {
             if last != Some(item.group) {
                 last = Some(item.group);
                 out.push(Entry::Header(item.group, done));
-                if item.group == Group::Done && !self.done_open {
+            }
+            if item.group == Group::Done && !self.done_open {
+                peeked += 1;
+                if peeked > DONE_PEEK {
                     break;
                 }
             }
@@ -996,7 +1047,11 @@ impl SubmitView {
             out.push(Entry::Row(item, place, color));
         }
         let rows = std::rc::Rc::new(out);
+        let top = self.rows_state.logical_scroll_top();
         self.rows_state.reset(rows.len());
+        if top.item_ix > 0 && top.item_ix < rows.len() {
+            self.rows_state.scroll_to(top);
+        }
         self.rows = Some((snapshot.clone(), key, rows.clone()));
         rows
     }
@@ -1122,8 +1177,29 @@ impl SubmitView {
             .text_size(px(font::CAPTION))
             .child(div().text_color(if item.late { t.orange_text } else { t.secondary }).font_features(tabular()).child(due))
             .children(word.map(|w| div().text_color(if item.late { t.orange_text } else { t.tertiary }).child(w)));
+        let skip_id = (item.group != Group::Done && !item.skipped && !matches!(item.phase, Phase::Submitted | Phase::Graded)).then(|| state::read(cx, |l| l.moodle_deadline_id(id))).flatten();
+        let skip = skip_id.map(|pid| {
+            div()
+                .id(("abgabe-skip", id as u64))
+                .size(px(control::S))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(radius::INNER))
+                .when(!selected, |d| d.opacity(0.).group_hover("abgabe-row", |s| s.opacity(1.)))
+                .soft(t.ink.opacity(tint::HOVER), radius::INNER)
+                .cursor_pointer()
+                .key_nav()
+                .tooltip(tip(tr("Entfällt · nichts abzugeben")))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    act(cx, |l| l.set_status(Some(Status::Skipped), &pid, true));
+                })
+                .child(icon("circle-minus", iconsize::S, t.secondary))
+        });
         div()
             .id(("abgabe", id as u64))
+            .group("abgabe-row")
             .mx(px(space::S))
             .px(px(space::S))
             .py(px(space::S))
@@ -1152,6 +1228,7 @@ impl SubmitView {
                     .child(meta),
             )
             .child(right)
+            .child(div().flex_none().size(px(control::S)).children(skip))
             .into_any_element()
     }
 
@@ -1949,5 +2026,96 @@ impl Render for Confirm {
                     .child(Button::new("abgabe-confirm-no").label(tr("Abbrechen")).on_click(cx.listener(|_, _, _, cx| cx.emit(Dismissed))))
                     .child(Button::new("abgabe-confirm-yes").primary().label(tr("Abgeben")).disabled(!ready).on_click(cx.listener(|c, _, _, cx| c.go(cx)))),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::{Group, Item, Marks, assign, items, peek, pin_after};
+    use crate::core::moodle::assign::{Snapshot, Stage, Task};
+
+    const NOW: i64 = 1_800_000_000;
+    const DAY: i64 = 86400;
+
+    fn task(id: i64, due: i64) -> Task {
+        Task { id, due, online_text: true, ..Default::default() }
+    }
+
+    fn handed(modified: i64) -> assign::Status {
+        assign::Status { stage: Stage::Submitted, modified, ..Default::default() }
+    }
+
+    fn snapshot(tasks: Vec<Task>, status: Vec<(i64, assign::Status)>) -> Snapshot {
+        Snapshot { tasks, status: status.into_iter().collect(), ..Default::default() }
+    }
+
+    fn ids(list: &[Item]) -> Vec<i64> {
+        list.iter().map(|i| i.id).collect()
+    }
+
+    #[test]
+    fn done_starts_with_the_latest_hand_in() {
+        let s = snapshot(vec![task(1, NOW - 20 * DAY), task(2, NOW - 3 * DAY), task(3, NOW - 10 * DAY)], vec![(1, handed(NOW - DAY)), (2, handed(NOW - 9 * DAY)), (3, handed(NOW - 5 * DAY))]);
+        let list = items(&s, NOW, &Marks::new(), &HashMap::new(), None);
+        assert_eq!(ids(&list), vec![1, 3, 2]);
+        assert!(list.iter().all(|i| i.group == Group::Done));
+    }
+
+    #[test]
+    fn done_without_a_time_falls_back_to_the_due_date() {
+        let s = snapshot(vec![task(1, NOW - 9 * DAY), task(2, NOW - 3 * DAY)], vec![(1, handed(0)), (2, handed(0))]);
+        assert_eq!(ids(&items(&s, NOW, &Marks::new(), &HashMap::new(), None)), vec![2, 1]);
+    }
+
+    #[test]
+    fn skipped_sorts_by_when_it_was_skipped() {
+        let s = snapshot(vec![task(1, NOW + 2 * DAY), task(2, NOW + 3 * DAY), task(3, NOW + 4 * DAY), task(4, NOW + 5 * DAY)], vec![(4, handed(NOW - 2 * DAY))]);
+        let marks: Marks = [(1, (true, None)), (2, (true, None)), (3, (true, None))].into_iter().collect();
+        let skipped_at: HashMap<i64, i64> = [(1, NOW - 5 * DAY), (2, NOW - DAY), (3, NOW - 3 * DAY)].into_iter().collect();
+        let list = items(&s, NOW, &marks, &skipped_at, None);
+        assert_eq!(ids(&list), vec![2, 4, 3, 1]);
+    }
+
+    #[test]
+    fn a_pinned_item_keeps_its_group_and_place() {
+        let s = snapshot(vec![task(1, NOW + DAY), task(2, NOW + 2 * DAY), task(3, NOW + 3 * DAY)], vec![(2, handed(NOW))]);
+        let free = items(&s, NOW, &Marks::new(), &HashMap::new(), None);
+        assert_eq!(ids(&free), vec![1, 3, 2]);
+        let pinned = items(&s, NOW, &Marks::new(), &HashMap::new(), Some((2, Group::Week)));
+        assert_eq!(ids(&pinned), vec![1, 2, 3]);
+        assert_eq!(pinned[1].group, Group::Week);
+    }
+
+    #[test]
+    fn a_skipped_item_is_never_held_back_by_a_pin() {
+        let s = snapshot(vec![task(1, NOW + DAY)], vec![]);
+        let marks: Marks = [(1, (true, None))].into_iter().collect();
+        let list = items(&s, NOW, &marks, &HashMap::new(), Some((1, Group::Week)));
+        assert_eq!(list[0].group, Group::Done);
+    }
+
+    #[test]
+    fn only_the_selected_item_that_turns_done_is_pinned() {
+        let before = snapshot(vec![task(1, NOW + DAY), task(2, NOW + 2 * DAY)], vec![]);
+        let after = snapshot(vec![task(1, NOW + DAY), task(2, NOW + 2 * DAY)], vec![(1, handed(NOW))]);
+        let old: HashMap<i64, Group> = items(&before, NOW, &Marks::new(), &HashMap::new(), None).iter().map(|i| (i.id, i.group)).collect();
+        let now = items(&after, NOW, &Marks::new(), &HashMap::new(), None);
+        assert_eq!(pin_after(&old, &now, Some(1)), Some((1, Group::Week)));
+        assert_eq!(pin_after(&old, &now, Some(2)), None);
+        assert_eq!(pin_after(&old, &now, None), None);
+        let settled: HashMap<i64, Group> = now.iter().map(|i| (i.id, i.group)).collect();
+        assert_eq!(pin_after(&settled, &now, Some(1)), None);
+    }
+
+    #[test]
+    fn collapsed_done_shows_the_newest_three() {
+        let tasks: Vec<Task> = (1..=6).map(|i| task(i, NOW - i * DAY)).collect();
+        let status = (1..=6).map(|i| (i, handed(NOW - i * DAY))).collect();
+        let s = snapshot(tasks, status);
+        let all = items(&s, NOW, &Marks::new(), &HashMap::new(), None);
+        assert_eq!(ids(&peek(all.clone(), false)), vec![1, 2, 3]);
+        assert_eq!(peek(all, true).len(), 6);
     }
 }
